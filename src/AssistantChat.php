@@ -11,6 +11,7 @@ use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 use Livewire\Attributes\Locked;
 use Livewire\Component;
+use Ramsey\Uuid\Uuid;
 use Throwable;
 
 final class AssistantChat extends Component
@@ -19,6 +20,30 @@ final class AssistantChat extends Component
 
     #[Locked]
     public string $scope;
+
+    private const MESSAGE_PAGE_SIZE = 20;
+
+    private const CONVERSATION_PAGE_SIZE = 12;
+
+    #[Locked]
+    public ?string $conversationId = null;
+
+    #[Locked]
+    public bool $showHistory = false;
+
+    #[Locked]
+    public int $conversationLimit = self::CONVERSATION_PAGE_SIZE;
+
+    #[Locked]
+    public int $messageLimit = self::MESSAGE_PAGE_SIZE;
+
+    private ?string $conversationTitle = null;
+
+    private ?string $choiceMessage = null;
+
+    private int $conversationVersion = 0;
+
+    private bool $hasOlderMessages = false;
 
     /** @var list<array{role: string, text: string}> */
     #[Locked]
@@ -49,26 +74,40 @@ final class AssistantChat extends Component
             'role' => $entry['role'],
             'text' => $entry['role'] === 'assistant' ? $this->formatReply($entry['text'], $resourceSlugs) : $entry['text'],
         ], $this->history);
+        $conversations = $this->showHistory
+            ? app(ConversationStore::class)->recent($this->scope, $this->conversationLimit + 1)
+            : [];
 
         return view('filament-ai-assistant::assistant', [
             'messages' => $messages,
+            'conversationTitle' => $this->conversationTitle,
+            'conversations' => array_slice($conversations, 0, $this->conversationLimit),
+            'hasMoreConversations' => count($conversations) > $this->conversationLimit,
+            'hasOlderMessages' => $this->hasOlderMessages,
             'quickPrompts' => FilamentAiAssistantPlugin::current()?->getQuickPrompts() ?? [],
             'liveProgressEnabled' => $this->supportsLiveProgress(),
         ]);
     }
 
-    public function mount(DraftStore $drafts): void
+    public function mount(ConversationStore $conversations): void
     {
         abort_unless(self::canAccess(), 403);
 
         $this->scope = FilamentAiAssistantPlugin::current()->chatScope();
-        $this->restoreConversation($drafts);
+        $this->importSessionConversation($conversations);
+        $id = session()->get($this->activeConversationKey());
+
+        if (is_string($id) && ! $this->loadConversationState($conversations, $id)) {
+            session()->forget($this->activeConversationKey());
+        }
     }
 
-    public function hydrate(DraftStore $drafts): void
+    public function hydrate(ConversationStore $conversations): void
     {
         $this->authorizeConversation();
-        $this->restoreConversation($drafts);
+        if ($this->conversationId !== null && ! $this->loadConversationState($conversations, $this->conversationId)) {
+            $this->resetConversationState();
+        }
     }
 
     public function send(
@@ -83,6 +122,12 @@ final class AssistantChat extends Component
     ): void {
         $this->authorizeConversation();
         $this->resetErrorBag('message');
+
+        if ($this->conversationId !== null && $this->conversationVersion === 0) {
+            $this->addError('message', __('filament-ai-assistant::assistant.conversations.changed'));
+
+            return;
+        }
 
         if ($this->recordChoice !== null) {
             $this->addError('message', __('filament-ai-assistant::assistant.errors.choice_pending'));
@@ -154,7 +199,7 @@ final class AssistantChat extends Component
         }
 
         $record = $context->forRecord($this->recordChoice['resource'], $recordId);
-        $originalMessage = session()->get($this->conversationKey().'.choice_message');
+        $originalMessage = $this->choiceMessage;
 
         if ($record === null || ! is_string($originalMessage)) {
             $this->addError('message', __('filament-ai-assistant::assistant.errors.choice_unavailable'));
@@ -288,11 +333,8 @@ final class AssistantChat extends Component
 
     private function finishChoice(string $userText, string $assistantText): void
     {
-        $this->reset('message');
         $this->resetErrorBag('message');
-        $this->appendTurn($userText, $assistantText);
-        $this->saveConversation();
-        $this->dispatch('filament-ai-assistant-response');
+        $this->saveTurn($userText, $assistantText);
     }
 
     /**
@@ -363,10 +405,7 @@ final class AssistantChat extends Component
             ? __('filament-ai-assistant::assistant.choice.selected', ['record' => $currentRecord['record_label'], 'id' => $currentRecord['record_id']])
             : $originalMessage;
 
-        $this->appendTurn($userText, $text);
-        $this->saveConversation($choice === null ? null : $originalMessage);
-        $this->reset('message');
-        $this->dispatch('filament-ai-assistant-response');
+        $this->saveTurn($userText, $text, $choice === null ? null : $originalMessage);
     }
 
     /** @return (\Closure(string): void)|null */
@@ -394,33 +433,99 @@ final class AssistantChat extends Component
             && (FilamentAiAssistantPlugin::current()?->hasLiveProgress() ?? false);
     }
 
-    private function appendTurn(string $userText, string $assistantText): void
+    private function saveTurn(string $userText, string $assistantText, ?string $choiceMessage = null): void
     {
-        $this->history = array_slice([
-            ...$this->history,
+        $conversations = app(ConversationStore::class);
+        $messages = [
             ['role' => 'user', 'text' => $userText],
             ['role' => 'assistant', 'text' => $assistantText],
-        ], -20);
-    }
-
-    private function saveConversation(?string $choiceMessage = null): void
-    {
-        session()->put($this->conversationKey(), [
-            'history' => $this->history,
+        ];
+        $state = [
             'draft' => $this->draft,
             'record_choice' => $this->recordChoice,
             'action_choice' => $this->actionChoice,
             'choice_message' => $choiceMessage,
-        ]);
+        ];
+
+        $id = $this->conversationId;
+        if ($id === null) {
+            $id = $conversations->create($this->scope, $messages, $state);
+            session()->put($this->activeConversationKey(), $id);
+        } elseif (! $conversations->append($this->scope, $id, $this->conversationVersion, $messages, $state)) {
+            if (! $this->loadConversationState($conversations, $id)) {
+                $this->resetConversationState();
+            }
+            $this->addError('message', __('filament-ai-assistant::assistant.conversations.changed'));
+
+            return;
+        }
+
+        $this->loadConversationState($conversations, $id);
+        $this->reset('message');
+        $this->dispatch('filament-ai-assistant-response');
+    }
+
+    public function toggleHistory(): void
+    {
+        $this->authorizeConversation();
+        $this->showHistory = ! $this->showHistory;
+        $this->dispatch('filament-ai-assistant-response');
+    }
+
+    public function loadMoreConversations(): void
+    {
+        $this->authorizeConversation();
+        if ($this->showHistory) {
+            $this->conversationLimit += self::CONVERSATION_PAGE_SIZE;
+        }
+    }
+
+    public function loadOlderMessages(ConversationStore $conversations): void
+    {
+        $this->authorizeConversation();
+        if ($this->conversationId !== null && $this->hasOlderMessages) {
+            $this->messageLimit += self::MESSAGE_PAGE_SIZE;
+            $this->loadConversationState($conversations, $this->conversationId);
+        }
+    }
+
+    public function openConversation(ConversationStore $conversations, string $id): void
+    {
+        $this->authorizeConversation();
+        abort_unless(Str::isUuid($id), 404);
+
+        $this->reset('message', 'showHistory', 'messageLimit');
+        abort_unless($this->loadConversationState($conversations, $id), 404);
+        session()->put($this->activeConversationKey(), $id);
+        $this->resetErrorBag();
+        $this->dispatch('filament-ai-assistant-response');
+    }
+
+    public function deleteConversation(ConversationStore $conversations, string $id): void
+    {
+        $this->authorizeConversation();
+        abort_unless(Str::isUuid($id) && $conversations->delete($this->scope, $id), 404);
+
+        if (session()->get($this->activeConversationKey()) === $id) {
+            session()->forget($this->activeConversationKey());
+        }
+
+        if ($this->conversationId === $id) {
+            $this->resetConversationState();
+            $this->reset('conversationId', 'message', 'messageLimit');
+            $this->resetErrorBag();
+        }
     }
 
     public function clearChat(): void
     {
         $this->authorizeConversation();
 
-        session()->forget($this->conversationKey());
-        $this->reset('message', 'history', 'draft', 'recordChoice', 'actionChoice');
+        session()->forget($this->activeConversationKey());
+        $this->resetConversationState();
+        $this->reset('conversationId', 'message', 'messageLimit', 'showHistory', 'conversationLimit');
         $this->resetErrorBag();
+        $this->dispatch('filament-ai-assistant-response');
     }
 
     private function authorizeConversation(): void
@@ -449,20 +554,55 @@ final class AssistantChat extends Component
         ])));
     }
 
-    private function restoreConversation(DraftStore $drafts): void
+    private function loadConversationState(ConversationStore $conversations, string $id): bool
     {
-        $conversation = session()->get($this->conversationKey(), []);
-        $this->history = $conversation['history'] ?? [];
-        $this->recordChoice = $conversation['record_choice'] ?? null;
-        $this->actionChoice = $conversation['action_choice'] ?? null;
-        $draft = $conversation['draft'] ?? null;
-        $actions = app(ActionProposalStore::class);
-        $store = ($draft['kind'] ?? null) === 'action' ? $actions : $drafts;
-        $this->draft = $draft !== null && $store->isPending($draft['id']) ? $draft : null;
+        $conversation = $conversations->load($this->scope, $id, $this->messageLimit + 1);
+        if ($conversation === null) {
+            return false;
+        }
+
+        $this->conversationId = $id;
+        $this->conversationTitle = $conversation['title'];
+        $this->conversationVersion = $conversation['version'];
+        $this->hasOlderMessages = count($conversation['messages']) > $this->messageLimit;
+        $this->history = array_slice($conversation['messages'], -$this->messageLimit);
+        $state = $conversation['state'];
+        $this->recordChoice = $state['record_choice'] ?? null;
+        $this->actionChoice = $state['action_choice'] ?? null;
+        $this->choiceMessage = $state['choice_message'] ?? null;
+        $draft = $state['draft'] ?? null;
+        $store = ($draft['kind'] ?? null) === 'action' ? ActionProposalStore::class : DraftStore::class;
+        $this->draft = $draft !== null && app($store)->isPending($draft['id']) ? $draft : null;
+
+        return true;
     }
 
-    private function conversationKey(): string
+    private function resetConversationState(): void
     {
-        return 'filament-ai-assistant.conversations.'.$this->scope;
+        $this->conversationTitle = null;
+        $this->conversationVersion = 0;
+        $this->choiceMessage = null;
+        $this->hasOlderMessages = false;
+        $this->reset('history', 'draft', 'recordChoice', 'actionChoice');
+    }
+
+    private function importSessionConversation(ConversationStore $conversations): void
+    {
+        $key = 'filament-ai-assistant.conversations.'.$this->scope;
+        $state = session()->get($key, []);
+        $messages = $state['history'] ?? [];
+
+        if ($messages !== []) {
+            unset($state['history']);
+            $id = (string) Uuid::uuid5(Uuid::NAMESPACE_OID, $key.'|'.session()->getId());
+            $conversations->create($this->scope, $messages, $state, $id);
+            session()->put($this->activeConversationKey(), $id);
+            session()->forget($key);
+        }
+    }
+
+    private function activeConversationKey(): string
+    {
+        return 'filament-ai-assistant.active-conversation.'.$this->scope;
     }
 }

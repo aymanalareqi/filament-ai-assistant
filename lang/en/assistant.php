@@ -27,6 +27,18 @@ return [
     'placeholder' => 'Write a message…',
     'send' => 'Send',
     'clear' => 'Clear chat',
+    'conversations' => [
+        'new' => 'New chat',
+        'history' => 'Chat history',
+        'back' => 'Back to chat',
+        'empty' => 'Your saved chats will appear here.',
+        'more' => 'Show more chats',
+        'older' => 'Show earlier messages',
+        'delete' => 'Delete chat',
+        'delete_named' => 'Delete chat: :title',
+        'confirm_delete' => 'Delete this chat and its messages?',
+        'changed' => 'This chat changed in another tab or session. Reopen it from chat history or start a new chat.',
+    ],
     'working' => 'Preparing a response…',
     'progress' => [
         'checking_resources' => 'Checking accessible resources…',

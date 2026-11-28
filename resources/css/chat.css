@@ -123,6 +123,8 @@
 }
 
 .fia-brand { gap: .625rem; min-inline-size: 0; }
+.fia-brand > div { min-inline-size: 0; }
+.fia-brand-mark, .fia-tools { flex-shrink: 0; }
 .fia-tools { gap: .125rem; }
 
 .fia-brand-mark, .fia-welcome-mark, .fia-message-mark, .fia-draft-mark {
@@ -132,7 +134,14 @@
 
 .fia-brand-mark { inline-size: 2.5rem; block-size: 2.5rem; border-radius: .75rem; }
 .fia-header h2 { color: var(--fia-heading); font-size: 1.0625rem; line-height: 1.25; font-weight: 700; }
-.fia-header p { margin-block-start: .125rem; color: var(--fia-muted); font-size: .8125rem; }
+.fia-header p {
+    margin-block-start: .125rem;
+    overflow: hidden;
+    color: var(--fia-muted);
+    font-size: .8125rem;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
 
 .fia-tool {
     inline-size: 2.25rem;
@@ -142,6 +151,58 @@
 }
 
 .fia-tool:not(:disabled):hover { background: var(--fia-canvas); color: var(--fia-heading); }
+
+.fia-chat-body {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    min-block-size: 0;
+}
+
+.fia-chat-hidden { display: none; }
+
+.fia-history {
+    flex: 1 1 auto;
+    min-block-size: 0;
+    overflow: auto;
+    overscroll-behavior: contain;
+    padding: .875rem;
+    background: var(--fia-canvas);
+}
+
+.fia-history-header, .fia-history-item {
+    display: flex;
+    align-items: center;
+    gap: .375rem;
+}
+
+.fia-history-header { justify-content: space-between; margin-block-end: .625rem; }
+.fia-history-header h3 { color: var(--fia-heading); font-size: .9375rem; font-weight: 700; }
+
+.fia-history-item {
+    margin-block-end: .375rem;
+    padding-inline-end: .25rem;
+    border: 1px solid var(--fia-line);
+    border-radius: .625rem;
+    background: var(--fia-surface);
+}
+
+.fia-history-active { border-color: color-mix(in srgb, var(--fia-accent) 32%, var(--fia-line)); background: var(--fia-tint); }
+.fia-history-open { flex: 1; min-inline-size: 0; padding: .625rem .75rem; text-align: start; }
+.fia-history-open:hover span { text-decoration: underline; }
+.fia-history-open span, .fia-history-open small { display: block; }
+.fia-history-open span {
+    overflow: hidden;
+    color: var(--fia-heading);
+    font-size: .875rem;
+    text-align: match-parent;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.fia-history-open small, .fia-history-empty { color: var(--fia-muted); font-size: .8125rem; }
+.fia-history-empty { padding: 1rem .25rem; }
+.fia-history-delete { flex-shrink: 0; }
+.fia-history-more { display: block; margin: .375rem auto .75rem; }
 
 .fia-selection {
     display: flex;

@@ -6,6 +6,7 @@ use Alareqi\FilamentAiAssistant\ActionProposalStore;
 use Alareqi\FilamentAiAssistant\AssistantActivity;
 use Alareqi\FilamentAiAssistant\AssistantAgent;
 use Alareqi\FilamentAiAssistant\AssistantChat;
+use Alareqi\FilamentAiAssistant\ConversationStore;
 use Alareqi\FilamentAiAssistant\CurrentRecordContext;
 use Alareqi\FilamentAiAssistant\DraftStore;
 use Alareqi\FilamentAiAssistant\FilamentAiAssistantPlugin;
@@ -90,6 +91,7 @@ final class AssistantPackageTest extends TestCase
         config([
             'app.key' => 'base64:'.base64_encode(str_repeat('x', 32)),
             'database.default' => 'testing',
+            'database.connections.testing.foreign_key_constraints' => true,
             'auth.providers.users.model' => FixtureUser::class,
             'session.driver' => 'array',
             'cache.default' => 'array',
@@ -100,6 +102,8 @@ final class AssistantPackageTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
+
+        $this->artisan('migrate', ['--no-interaction' => true])->assertSuccessful();
 
         StorageSchema::create('users', function (Blueprint $table): void {
             $table->id();
@@ -654,6 +658,124 @@ final class AssistantPackageTest extends TestCase
             ->call('clearChat');
 
         Livewire::test(AssistantChat::class)->assertSetStrict('history', []);
+    }
+
+    public function test_saved_chats_keep_separate_histories_and_reopen_after_a_new_session(): void
+    {
+        AssistantAgent::fake(['The perfume catalog is ready.', 'Review your delivery cities.'])->preventStrayPrompts();
+        $chat = Livewire::test(AssistantChat::class)
+            ->set('message', 'Check perfumes')
+            ->call('send')->assertHasNoErrors();
+        $first = $chat->get('conversationId');
+
+        $chat->call('clearChat')->assertSet('conversationId', null)->assertSetStrict('history', [])
+            ->set('message', 'Review cities')->call('send')->assertHasNoErrors()
+            ->assertDontSee('The perfume catalog is ready.');
+        $second = $chat->get('conversationId');
+        $this->assertNotSame($first, $second);
+
+        session()->forget('filament-ai-assistant');
+        Livewire::test(AssistantChat::class)->assertSet('conversationId', null)
+            ->call('toggleHistory')->assertSee('Check perfumes')->assertSee('Review cities')
+            ->call('openConversation', $first)->assertSet('conversationId', $first)
+            ->assertSee('The perfume catalog is ready.')->assertDontSee('Review your delivery cities.');
+        Livewire::test(AssistantChat::class)->assertSet('conversationId', $first);
+    }
+
+    public function test_pending_record_choice_stays_with_its_saved_chat(): void
+    {
+        $first = Entry::query()->create(['name' => 'Shared name A']);
+        Entry::query()->create(['name' => 'Shared name B']);
+        AssistantAgent::fake([
+            new ToolCall('find', 'search_records', ['resource' => 'entries', 'query' => 'Shared name', 'purpose' => 'single_record']),
+            'Choose a record.',
+            'The list is ready.',
+            'The selected entry is ready.',
+        ])->preventStrayPrompts();
+
+        $chat = Livewire::test(AssistantChat::class)
+            ->set('message', 'Find the shared entry')->call('send')->assertHasNoErrors();
+        $original = $chat->get('conversationId');
+        $choice = $chat->get('recordChoice');
+        $chat->call('clearChat')->assertSet('recordChoice', null)
+            ->set('message', 'Review other entries')->call('send')->assertHasNoErrors();
+
+        session()->forget('filament-ai-assistant');
+        Livewire::test(AssistantChat::class)
+            ->call('openConversation', $original)->assertSet('recordChoice', $choice)
+            ->call('chooseRecord', $choice['id'], (string) $first->id)->assertHasNoErrors()
+            ->assertSet('recordChoice', null)->assertSee('The selected entry is ready.');
+    }
+
+    public function test_deleting_a_saved_chat_removes_its_messages_and_leaves_other_chats_available(): void
+    {
+        AssistantAgent::fake(['First reply', 'Second reply'])->preventStrayPrompts();
+        $chat = Livewire::test(AssistantChat::class)
+            ->set('message', 'Keep this chat')->call('send');
+        $first = $chat->get('conversationId');
+        $chat->call('clearChat')->set('message', 'Remove this chat')->call('send');
+        $second = $chat->get('conversationId');
+        $staleTab = Livewire::test(AssistantChat::class)->assertSet('conversationId', $second);
+
+        $chat->call('toggleHistory')->call('deleteConversation', $second)
+            ->assertSet('conversationId', null)
+            ->assertSee('Keep this chat')->assertDontSee('Remove this chat');
+        $this->assertDatabaseMissing('filament_ai_assistant_messages', ['conversation_id' => $second]);
+        $staleTab->set('message', 'Do not recreate the deleted chat')->call('send')->assertHasErrors('message');
+        $chat->call('openConversation', $first)->assertSee('First reply');
+        $this->assertDatabaseCount('filament_ai_assistant_conversations', 1);
+    }
+
+    public function test_saved_chat_ids_cannot_be_opened_or_deleted_by_other_accounts_or_tenants(): void
+    {
+        $tenant = Entry::query()->create(['name' => 'First tenant']);
+        $otherTenant = Entry::query()->create(['name' => 'Second tenant']);
+        Filament::setTenant($tenant, isQuiet: true);
+        AssistantAgent::fake(['Private reply'])->preventStrayPrompts();
+        $id = Livewire::test(AssistantChat::class)->set('message', 'Private conversation')->call('send')->get('conversationId');
+
+        Filament::setTenant($otherTenant, isQuiet: true);
+        Livewire::test(AssistantChat::class)->call('toggleHistory')->assertDontSee('Private conversation')
+            ->call('openConversation', $id)->assertNotFound();
+        Livewire::test(AssistantChat::class)->call('deleteConversation', $id)->assertNotFound();
+
+        Filament::setTenant($tenant, isQuiet: true);
+        $this->actingAs(FixtureUser::query()->create(['allowed' => true]));
+        Livewire::test(AssistantChat::class)->call('openConversation', $id)->assertNotFound();
+        Livewire::test(AssistantChat::class)->call('deleteConversation', $id)->assertNotFound();
+        $this->assertDatabaseHas('filament_ai_assistant_conversations', ['id' => $id]);
+    }
+
+    public function test_existing_session_chat_is_saved_once_and_earlier_messages_can_be_loaded(): void
+    {
+        $scope = FilamentAiAssistantPlugin::current()->chatScope();
+        $key = 'filament-ai-assistant.conversations.'.$scope;
+        $messages = array_map(fn (int $number): array => [
+            'role' => $number % 2 === 0 ? 'user' : 'assistant',
+            'text' => 'Saved text number '.$number.'.',
+        ], range(0, 21));
+        session()->put($key, ['history' => $messages]);
+
+        Livewire::test(AssistantChat::class)
+            ->assertDontSee('Saved text number 1.')->assertSee('Show earlier messages')
+            ->call('loadOlderMessages')->assertSee('Saved text number 1.')
+            ->assertDontSee('Show earlier messages');
+        $this->assertFalse(session()->has($key));
+        Livewire::test(AssistantChat::class)->assertSee('Saved text number 21.');
+        $this->assertDatabaseCount('filament_ai_assistant_conversations', 1);
+        $this->assertDatabaseCount('filament_ai_assistant_messages', 22);
+    }
+
+    public function test_a_stale_conversation_write_cannot_overwrite_the_newer_turn(): void
+    {
+        $conversations = app(ConversationStore::class);
+        $scope = FilamentAiAssistantPlugin::current()->chatScope();
+        $id = $conversations->create($scope, [['role' => 'user', 'text' => 'First message']], []);
+        $version = $conversations->load($scope, $id, 5)['version'];
+
+        $this->assertTrue($conversations->append($scope, $id, $version, [['role' => 'assistant', 'text' => 'New reply']], []));
+        $this->assertFalse($conversations->append($scope, $id, $version, [['role' => 'assistant', 'text' => 'Stale reply']], []));
+        $this->assertSame(['First message', 'New reply'], array_column($conversations->load($scope, $id, 5)['messages'], 'text'));
     }
 
     public function test_chat_formats_assistant_replies_and_hides_resource_slugs_after_reload(): void

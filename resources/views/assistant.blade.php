@@ -36,7 +36,15 @@
             this.$refs.launcher.focus({ preventScroll: true });
         },
         scrollToLatest() {
-            this.$refs.thread.scrollTop = this.$refs.thread.scrollHeight;
+            const thread = this.$refs.thread;
+            if (thread) thread.scrollTop = thread.scrollHeight;
+        },
+        async showOlderMessages() {
+            const thread = this.$refs.thread;
+            const height = thread.scrollHeight;
+            const position = thread.scrollTop;
+            await this.$wire.loadOlderMessages();
+            this.$nextTick(() => { thread.scrollTop = position + thread.scrollHeight - height; });
         },
         usePrompt(prompt) {
             this.$wire.$set('message', prompt, false);
@@ -93,17 +101,20 @@
                 </span>
                 <div>
                     <h2 id="fia-title-{{ $this->getId() }}">{{ __('filament-ai-assistant::assistant.title') }}</h2>
-                    <p>{{ __('filament-ai-assistant::assistant.subtitle') }}</p>
+                    <p dir="auto" @if ($conversationTitle) title="{{ $conversationTitle }}" @endif>{{ $conversationTitle ?? __('filament-ai-assistant::assistant.subtitle') }}</p>
                 </div>
             </div>
 
             <div class="fia-tools">
-                @if (count($history) || $draft)
-                    <button type="button" class="fia-tool" wire:click="clearChat" wire:loading.attr="disabled"
-                        title="{{ __('filament-ai-assistant::assistant.clear') }}" aria-label="{{ __('filament-ai-assistant::assistant.clear') }}">
-                        <x-filament::icon icon="heroicon-o-arrow-path" class="fia-icon" aria-hidden="true" />
-                    </button>
-                @endif
+                <button type="button" class="fia-tool" wire:click="clearChat" wire:loading.attr="disabled" x-bind:disabled="sending"
+                    title="{{ __('filament-ai-assistant::assistant.conversations.new') }}" aria-label="{{ __('filament-ai-assistant::assistant.conversations.new') }}">
+                    <x-filament::icon icon="heroicon-o-pencil-square" class="fia-icon" aria-hidden="true" />
+                </button>
+                <button type="button" class="fia-tool" wire:click="toggleHistory" wire:loading.attr="disabled" x-bind:disabled="sending"
+                    aria-expanded="{{ $showHistory ? 'true' : 'false' }}" aria-controls="fia-history-{{ $this->getId() }}"
+                    title="{{ __('filament-ai-assistant::assistant.conversations.history') }}" aria-label="{{ __('filament-ai-assistant::assistant.conversations.history') }}">
+                    <x-filament::icon icon="heroicon-o-clock" class="fia-icon" aria-hidden="true" />
+                </button>
 
                 <button type="button" class="fia-tool" x-on:click="closeChat()" aria-label="{{ __('filament-ai-assistant::assistant.close') }}">
                     <x-filament::icon icon="heroicon-m-x-mark" class="fia-icon" aria-hidden="true" />
@@ -111,6 +122,42 @@
             </div>
         </header>
 
+        @if ($showHistory)
+            <div id="fia-history-{{ $this->getId() }}" class="fia-history" wire:key="fia-history-pane">
+                <div class="fia-history-header">
+                    <h3>{{ __('filament-ai-assistant::assistant.conversations.history') }}</h3>
+                    <button type="button" class="fia-record-toggle" wire:click="toggleHistory" wire:loading.attr="disabled">
+                        {{ __('filament-ai-assistant::assistant.conversations.back') }}
+                    </button>
+                </div>
+                @forelse ($conversations as $conversation)
+                    <div @class(['fia-history-item', 'fia-history-active' => $conversationId === $conversation['id']])
+                         wire:key="fia-conversation-{{ $conversation['id'] }}">
+                        <button type="button" class="fia-history-open" wire:click="openConversation('{{ $conversation['id'] }}')"
+                            wire:loading.attr="disabled" @if ($conversationId === $conversation['id']) aria-current="true" @endif>
+                            <span dir="auto">{{ $conversation['title'] }}</span>
+                            <small>{{ \Illuminate\Support\Carbon::parse($conversation['updated_at'])->locale(app()->getLocale())->diffForHumans() }}</small>
+                        </button>
+                        <button type="button" class="fia-tool fia-history-delete" wire:click="deleteConversation('{{ $conversation['id'] }}')"
+                            wire:confirm="{{ __('filament-ai-assistant::assistant.conversations.confirm_delete') }}" wire:loading.attr="disabled"
+                            title="{{ __('filament-ai-assistant::assistant.conversations.delete') }}"
+                            aria-label="{{ __('filament-ai-assistant::assistant.conversations.delete_named', ['title' => $conversation['title']]) }}">
+                            <x-filament::icon icon="heroicon-o-trash" class="fia-icon" aria-hidden="true" />
+                        </button>
+                    </div>
+                @empty
+                    <p class="fia-history-empty">{{ __('filament-ai-assistant::assistant.conversations.empty') }}</p>
+                @endforelse
+
+                @if ($hasMoreConversations)
+                    <button type="button" class="fia-record-toggle fia-history-more" wire:click="loadMoreConversations" wire:loading.attr="disabled">
+                        {{ __('filament-ai-assistant::assistant.conversations.more') }}
+                    </button>
+                @endif
+            </div>
+        @endif
+
+        <div @class(['fia-chat-body', 'fia-chat-hidden' => $showHistory]) @if ($showHistory) inert @endif>
         <div class="fia-record-context" x-show="recordContext" x-cloak>
             <x-filament::icon icon="heroicon-o-document-text" class="fia-icon" aria-hidden="true" />
             <div class="fia-record-details" aria-live="polite">
@@ -136,6 +183,13 @@
         </div>
 
         <div class="fia-thread" x-ref="thread">
+            @if ($hasOlderMessages)
+                <button type="button" class="fia-record-toggle fia-history-more" x-on:click="showOlderMessages()"
+                    x-bind:disabled="sending" wire:loading.attr="disabled">
+                    {{ __('filament-ai-assistant::assistant.conversations.older') }}
+                </button>
+            @endif
+
             @if (count($history))
                 <div class="fia-messages" role="log" aria-live="polite">
                     @foreach ($messages as $entry)
@@ -312,6 +366,7 @@
                 <span>{{ __('filament-ai-assistant::assistant.review_note') }}</span>
             </p>
         </form>
+        </div>
     </section>
 
     <button
