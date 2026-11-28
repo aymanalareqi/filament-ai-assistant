@@ -54,6 +54,7 @@ return [
     'progress' => [
         'checking_resources' => 'جارٍ التحقق من الموارد المتاحة…',
         'searching' => 'جارٍ البحث في السجلات…',
+        'listing_records' => 'جارٍ تحميل قائمة السجلات…',
         'aggregating' => 'جارٍ حساب النتائج من السجلات المتاحة…',
         'searching_list' => 'جارٍ البحث في قائمة :resource…',
         'checking_form' => 'جارٍ التحقق من النموذج…',

@@ -43,6 +43,7 @@ return [
     'progress' => [
         'checking_resources' => 'Checking accessible resources…',
         'searching' => 'Searching records…',
+        'listing_records' => 'Loading the list of records…',
         'aggregating' => 'Calculating from accessible records…',
         'searching_list' => 'Searching :resource…',
         'checking_form' => 'Checking the form…',

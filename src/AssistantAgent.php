@@ -74,7 +74,7 @@ final class AssistantAgent implements Agent, Conversational, HasTools
         }
 
         if ($this->currentList !== null) {
-            $instructions .= "\n\nThe admin is on the {$this->currentList['label']} list (resource: {$this->currentList['resource']}). A standalone name, code, ID, or request that does not name a resource refers to this list. Omit resource from search_records to search the current list. Use the exact spelling from the user's message. The current list takes precedence over resource assumptions in chat history, including previous assistant replies. Search another resource only when the user explicitly identifies it. If the list search has no matches, report that for this list instead of switching resources.";
+            $instructions .= "\n\nThe admin is on the {$this->currentList['label']} list (resource: {$this->currentList['resource']}). A standalone name, code, ID, or request that does not name a resource refers to this list. Omit resource from search_records to search the current list, or use list_records without a search term to show its records in chat. Use the exact spelling from the user's message. The current list takes precedence over resource assumptions in chat history, including previous assistant replies. Search another resource only when the user explicitly identifies it. If the list search has no matches, report that for this list instead of switching resources.";
         }
 
         if ($this->selection !== null) {
@@ -143,6 +143,24 @@ final class AssistantAgent implements Agent, Conversational, HasTools
                     $this->reportProgress('checking_resources');
 
                     return $this->resources->catalog();
+                },
+            ),
+            new AssistantTool('list_records', 'Browse a resource and show record names in chat, including requests like «هل يمكنك إرجاع قائمتها لي هنا؟». No search term or checked rows are needed. Use the current list when no different resource is named. Start on page 1. If next_page is present, mention that there are more records and use it with the same limit when asked to continue. If has_more is true but next_page is null, direct the user to the resource table for the remaining records.',
+                fn (JsonSchema $schema): array => [
+                    'resource' => $this->currentList === null && $this->currentRecord === null ? $schema->string()->required() : $schema->string(),
+                    'page' => $schema->integer()->description('Page of visible results, starting at 1.'),
+                    'limit' => $schema->integer()->description('Records per page, from 1 to 15. Defaults to 10.'),
+                ],
+                function (Request $request): array {
+                    $currentResource = $this->currentList['resource'] ?? $this->currentRecord['resource'] ?? null;
+                    $args = $request->validate([
+                        'resource' => $currentResource === null ? 'required|string|max:150' : 'sometimes|required|string|max:150',
+                        'page' => 'sometimes|required|integer|min:1|max:'.ResourceRegistry::MAX_BROWSE_PAGE,
+                        'limit' => 'sometimes|required|integer|min:1|max:15',
+                    ]);
+                    $this->reportProgress('listing_records');
+
+                    return $this->resources->listRecords($args['resource'] ?? $currentResource, (int) ($args['page'] ?? 1), (int) ($args['limit'] ?? 10));
                 },
             ),
             ...$this->aggregateTools(app(RecordAggregates::class)),

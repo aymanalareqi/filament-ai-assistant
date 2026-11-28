@@ -22,6 +22,8 @@ use Livewire\Livewire;
 
 final class ResourceRegistry
 {
+    public const MAX_BROWSE_PAGE = 100;
+
     /** @return array<string, class-string<resource>> */
     private function resources(): array
     {
@@ -80,6 +82,46 @@ final class ResourceRegistry
     {
         return $resource::getEloquentQuery()->whereKey($key)->first()
             ?? $this->invalid(__('filament-ai-assistant::assistant.errors.record_missing'));
+    }
+
+    /** @return array{resource: string, label: string, records: list<array{id: string, label: string}>, page: int, page_size: int, next_page: ?int, has_more: bool} */
+    public function listRecords(string $id, int $page, int $limit): array
+    {
+        $resource = $this->resource($id);
+        $query = $resource::getEloquentQuery();
+        $model = $query->getModel();
+        $plugin = FilamentAiAssistantPlugin::current();
+        $labels = array_filter(
+            [$resource::getRecordTitleAttribute(), ...$this->searchableLabels($model)],
+            fn (?string $name): bool => $name !== null && preg_match('/^[a-zA-Z_][a-zA-Z0-9_]*$/D', $name) === 1
+                && $plugin->allowsField($resource, $name),
+        );
+
+        $records = $query->reorder()->lazyById(100, $model->getQualifiedKeyName(), $model->getKeyName())
+            ->filter(fn (Model $record): bool => $resource::canView($record))
+            ->unique(fn (Model $record): string => (string) $record->getKey())
+            ->skip(($page - 1) * $limit)
+            ->take($limit + 1)
+            ->map(function (Model $record) use ($labels): array {
+                foreach ($labels as $attribute) {
+                    $value = $record->hasAttribute($attribute) ? $record->getAttribute($attribute) : null;
+                    if ((is_string($value) || is_int($value)) && filled($label = trim(strip_tags((string) $value)))) {
+                        return ['id' => (string) $record->getKey(), 'label' => Str::limit($label, 120)];
+                    }
+                }
+
+                return ['id' => (string) $record->getKey(), 'label' => '#'.$record->getKey()];
+            })->values()->all();
+
+        return [
+            'resource' => $id,
+            'label' => $resource::getPluralModelLabel(),
+            'records' => array_slice($records, 0, $limit),
+            'page' => $page,
+            'page_size' => $limit,
+            'next_page' => count($records) > $limit && $page < self::MAX_BROWSE_PAGE ? $page + 1 : null,
+            'has_more' => count($records) > $limit,
+        ];
     }
 
     /** @return array<int, array{id: string, label: string, can_edit: bool}> */

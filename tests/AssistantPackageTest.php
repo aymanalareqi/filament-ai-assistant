@@ -166,6 +166,29 @@ final class AssistantPackageTest extends TestCase
         $this->assertStringContainsString('A draft is not a saved change.', $instructions);
     }
 
+    public function test_list_records_pages_only_viewable_records_without_an_attached_selection(): void
+    {
+        Entry::query()->create(['name' => 'First']);
+        $hidden = Entry::query()->create(['name' => 'Policy denied']);
+        Entry::query()->create(['name' => 'Second']);
+        Entry::query()->create(['name' => 'Third']);
+        config(['assistant-test.view_denied' => $hidden->id]);
+        $agent = new AssistantAgent(app(ResourceRegistry::class), app(DraftStore::class),
+            currentList: ['resource' => 'entries', 'label' => 'Entries']);
+        $tool = collect($agent->tools())->first(fn ($tool): bool => $tool->name() === 'list_records');
+
+        $first = json_decode($tool->handle(new ToolRequest(['limit' => 2])), true);
+        $second = json_decode($tool->handle(new ToolRequest(['limit' => 2, 'page' => $first['next_page']])), true);
+
+        $this->assertSame(['First', 'Second'], array_column($first['records'], 'label'));
+        $this->assertSame(2, $first['next_page']);
+        $this->assertSame(['Third'], array_column($second['records'], 'label'));
+        $this->assertNull($second['next_page']);
+        $this->assertFalse($second['has_more']);
+        $this->assertNull($agent->recordChoice());
+        $this->assertArrayHasKey('error', json_decode($tool->handle(new ToolRequest(['resource' => 'users'])), true));
+    }
+
     public function test_daily_token_budget_warns_once_near_the_limit_and_blocks_new_chats_until_the_next_day(): void
     {
         config(['filament-ai-assistant.token_budget' => ['daily_budget' => '100', 'warn_at_percentage' => '75']]);
