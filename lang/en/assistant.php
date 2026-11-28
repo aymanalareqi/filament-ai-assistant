@@ -85,6 +85,7 @@ return [
         'group' => 'Grouping is available only for counts and supported categories.',
         'filter' => 'This filter or option is not available for these records.',
         'dates' => 'This date range is not valid or is unavailable for these records.',
+        'related_unavailable' => 'That related count is unavailable for the resources you can view.',
         'other' => 'Other',
     ],
     'budget' => [

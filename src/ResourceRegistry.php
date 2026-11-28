@@ -69,6 +69,15 @@ final class ResourceRegistry
         return $this->resources()[$id] ?? $this->invalid(__('filament-ai-assistant::assistant.errors.resource_unavailable'));
     }
 
+    /** @param class-string<Model> $model */
+    public function idForModel(string $model): ?string
+    {
+        $matches = array_filter($this->resources(), fn (string $resource): bool => $resource::getModel() === $model
+            && $resource::getParentResourceRegistration() === null);
+
+        return count($matches) === 1 ? array_key_first($matches) : null;
+    }
+
     /** @param class-string<resource> $resource */
     private function supports(string $resource, string $operation): bool
     {

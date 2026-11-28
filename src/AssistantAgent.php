@@ -163,7 +163,7 @@ final class AssistantAgent implements Agent, Conversational, HasTools
                     return $this->resources->listRecords($args['resource'] ?? $currentResource, (int) ($args['page'] ?? 1), (int) ($args['limit'] ?? 10));
                 },
             ),
-            ...$this->aggregateTools(app(RecordAggregates::class)),
+            ...$this->aggregateTools(app(RecordAggregates::class), app(RelatedRecordCounts::class)),
             new AssistantTool('search_records', $this->currentList === null
                 ? 'Find records by name, title, code, or ID using the resources available to this admin.'
                 : 'Find records by name, title, code, or ID. Leave resource unset to search the current list. Set resource only if the user explicitly identifies a different resource.',
@@ -322,18 +322,43 @@ final class AssistantAgent implements Agent, Conversational, HasTools
     }
 
     /** @return list<AssistantTool> */
-    private function aggregateTools(RecordAggregates $aggregates): array
+    private function aggregateTools(RecordAggregates $aggregates, RelatedRecordCounts $relatedCounts): array
     {
         $resourceSchema = fn (JsonSchema $schema) => $this->currentList === null ? $schema->string()->required() : $schema->string();
         $resourceRule = $this->currentList === null ? 'required|string|max:150' : 'sometimes|required|string|max:150';
 
         return [
-            new AssistantTool('describe_aggregates', 'Find the date field, approved numeric fields with units, and category keys and values available for aggregating a resource. Omit resource when using the current list.',
+            new AssistantTool('describe_aggregates', 'Find supported aggregate fields, categories, and related counts for a resource. For “how many products per brand”, inspect the parent (brands) here and use count_related_records with the related count ID. Omit resource when using the current list.',
                 fn (JsonSchema $schema): array => ['resource' => $resourceSchema($schema)],
-                function (Request $request) use ($aggregates, $resourceRule): array {
+                function (Request $request) use ($aggregates, $relatedCounts, $resourceRule): array {
                     $args = $request->validate(['resource' => $resourceRule]);
+                    $id = $args['resource'] ?? $this->currentList['resource'];
 
-                    return $aggregates->describe($args['resource'] ?? $this->currentList['resource']);
+                    return [...$aggregates->describe($id), 'related_counts' => $relatedCounts->describe($id)];
+                },
+            ),
+            new AssistantTool('count_related_records', 'Count the related records for each accessible parent, including zero counts. Use for requests like «كم عدد المنتجات لكل علامة تجارية؟». Use the parent resource and a related count ID from describe_aggregates. No row selection is needed. Display each parent name with its count. Use next_page and the same limit when asked to continue.',
+                fn (JsonSchema $schema): array => [
+                    'resource' => $resourceSchema($schema)->description('Parent resource ID. Omit for the current list.'),
+                    'relationship' => $schema->string()->description('Exact related count ID from describe_aggregates.')->required(),
+                    'page' => $schema->integer(),
+                    'limit' => $schema->integer(),
+                ],
+                function (Request $request) use ($relatedCounts, $resourceRule): array {
+                    $args = $request->validate([
+                        'resource' => $resourceRule,
+                        'relationship' => 'required|string|max:100',
+                        'page' => 'sometimes|required|integer|min:1|max:'.ResourceRegistry::MAX_BROWSE_PAGE,
+                        'limit' => 'sometimes|required|integer|min:1|max:15',
+                    ]);
+                    $this->reportProgress('aggregating');
+
+                    return $relatedCounts->count(
+                        $args['resource'] ?? $this->currentList['resource'],
+                        $args['relationship'],
+                        (int) ($args['page'] ?? 1),
+                        (int) ($args['limit'] ?? 10),
+                    );
                 },
             ),
             new AssistantTool('aggregate_records', 'Get a fresh, exact count or statistic from the database. Use for “how many”, total, average, minimum, maximum, or counts by category. Search results are limited and must never be used to count records. Use describe_aggregates before choosing a numeric field or category. Use count without a field. Leave scope unset for the whole accessible resource, even when rows are checked.',
