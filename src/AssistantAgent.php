@@ -129,6 +129,7 @@ final class AssistantAgent implements Agent, Conversational, HasTools
                     return $this->resources->catalog();
                 },
             ),
+            ...$this->aggregateTools(app(RecordAggregates::class)),
             new AssistantTool('search_records', $this->currentList === null
                 ? 'Find records by name, title, code, or ID using the resources available to this admin.'
                 : 'Find records by name, title, code, or ID. Leave resource unset to search the current list. Set resource only if the user explicitly identifies a different resource.',
@@ -281,6 +282,69 @@ final class AssistantAgent implements Agent, Conversational, HasTools
                     $this->draft = $actions->prepare($args['resource'], $args['operation'], $args['record_id'] ?? null, $this->selection);
 
                     return ['prepared' => true, 'records' => count($this->draft['records'])];
+                },
+            ),
+        ];
+    }
+
+    /** @return list<AssistantTool> */
+    private function aggregateTools(RecordAggregates $aggregates): array
+    {
+        $resourceSchema = fn (JsonSchema $schema) => $this->currentList === null ? $schema->string()->required() : $schema->string();
+        $resourceRule = $this->currentList === null ? 'required|string|max:150' : 'sometimes|required|string|max:150';
+
+        return [
+            new AssistantTool('describe_aggregates', 'Find the date field, approved numeric fields with units, and category keys and values available for aggregating a resource. Omit resource when using the current list.',
+                fn (JsonSchema $schema): array => ['resource' => $resourceSchema($schema)],
+                function (Request $request) use ($aggregates, $resourceRule): array {
+                    $args = $request->validate(['resource' => $resourceRule]);
+
+                    return $aggregates->describe($args['resource'] ?? $this->currentList['resource']);
+                },
+            ),
+            new AssistantTool('aggregate_records', 'Get a fresh, exact count or statistic from the database. Use for “how many”, total, average, minimum, maximum, or counts by category. Search results are limited and must never be used to count records. Use describe_aggregates before choosing a numeric field or category. Use count without a field. Leave scope unset for the whole accessible resource, even when rows are checked.',
+                fn (JsonSchema $schema): array => [
+                    'resource' => $resourceSchema($schema)->description('Resource ID from list_resources. Omit to aggregate the current resource list.'),
+                    'operation' => $schema->string()->enum(RecordAggregates::OPERATIONS)->required(),
+                    'field' => $schema->string()->description('Numeric field ID from describe_aggregates. Required except for count.'),
+                    'group_by' => $schema->string()->description('Category field ID from describe_aggregates. Use only with count.'),
+                    'scope' => $schema->string()->enum(['resource', 'selection'])->description('Use selection only when the user asks about the checked rows.'),
+                    'period' => $schema->string()->enum(RecordAggregates::PERIODS)->description('Relative period based on creation date in the application timezone.'),
+                    'from' => $schema->string()->description('Inclusive creation date (YYYY-MM-DD), without period.'),
+                    'to' => $schema->string()->description('Inclusive creation date (YYYY-MM-DD), without period.'),
+                    'filters' => $schema->array()->items($schema->object([
+                        'field' => $schema->string()->required(),
+                        'values' => $schema->array()->items($schema->string())->required(),
+                    ]))->description('Category IDs and option IDs from describe_aggregates. Values for a single field are combined with OR.'),
+                ],
+                function (Request $request) use ($aggregates, $resourceRule): array {
+                    $args = $request->validate([
+                        'resource' => $resourceRule,
+                        'operation' => 'required|string|in:'.implode(',', RecordAggregates::OPERATIONS),
+                        'field' => 'sometimes|required|string|max:100',
+                        'group_by' => 'sometimes|required|string|max:100',
+                        'scope' => 'sometimes|required|in:resource,selection',
+                        'period' => 'sometimes|required|in:'.implode(',', RecordAggregates::PERIODS),
+                        'from' => 'sometimes|required|date_format:Y-m-d|prohibits:period',
+                        'to' => 'sometimes|required|date_format:Y-m-d|prohibits:period',
+                        'filters' => 'sometimes|array|list|max:8',
+                        'filters.*' => 'required|array:field,values',
+                        'filters.*.field' => 'required|string|max:100|distinct:strict',
+                        'filters.*.values' => 'required|array|list|max:16',
+                        'filters.*.values.*' => 'required|string|max:100',
+                    ]);
+
+                    $id = $args['resource'] ?? $this->currentList['resource'];
+                    $ids = null;
+                    if (($args['scope'] ?? null) === 'selection') {
+                        if (($this->selection['resource'] ?? null) !== $id || $this->selection['records'] === []) {
+                            return ['error' => __('filament-ai-assistant::assistant.errors.selection_required')];
+                        }
+                        $ids = array_column($this->selection['records'], 'id');
+                    }
+                    $this->reportProgress('aggregating');
+
+                    return $aggregates->summarize($id, $args, $ids);
                 },
             ),
         ];

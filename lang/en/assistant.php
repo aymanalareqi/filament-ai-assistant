@@ -43,6 +43,7 @@ return [
     'progress' => [
         'checking_resources' => 'Checking accessible resources…',
         'searching' => 'Searching records…',
+        'aggregating' => 'Calculating from accessible records…',
         'searching_list' => 'Searching :resource…',
         'checking_form' => 'Checking the form…',
         'checking_actions' => 'Checking available actions…',
@@ -77,6 +78,13 @@ return [
         'confirm_one' => 'Delete “:record”?',
         'completed' => 'Action completed for :count records.',
         'incomplete' => 'Action completed for :success of :total records.',
+    ],
+    'aggregates' => [
+        'field' => 'Choose an available numeric field for this calculation, or omit the field when counting records.',
+        'group' => 'Grouping is available only for counts and supported categories.',
+        'filter' => 'This filter or option is not available for these records.',
+        'dates' => 'This date range is not valid or is unavailable for these records.',
+        'other' => 'Other',
     ],
     'errors' => [
         'current_list_unavailable' => 'This list is no longer available. Refresh the page or open another list.',

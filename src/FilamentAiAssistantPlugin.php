@@ -11,10 +11,15 @@ use Filament\Resources\Resource;
 use Filament\View\PanelsRenderHook;
 use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Contracts\View\View;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Facades\Gate;
 use UnitEnum;
 
-/** @phpstan-type QuickPrompt array{label: string, prompt: string, icon?: string, requiresRecord?: bool} */
+/**
+ * @phpstan-type QuickPrompt array{label: string, prompt: string, icon?: string, requiresRecord?: bool}
+ * @phpstan-type AggregateField array{label: string|Closure(): string, unit?: string, scale?: int, scope?: Closure(Builder): void}
+ * @phpstan-type AggregateCategory array{label: string|Closure(): string, options: array<string, string>|Closure(): array<string, string>}
+ */
 final class FilamentAiAssistantPlugin implements Plugin
 {
     /** @var string|Closure(): string|null */
@@ -42,6 +47,9 @@ final class FilamentAiAssistantPlugin implements Plugin
 
     /** @var array<class-string<resource>, list<string>> */
     private array $resourceActions = [];
+
+    /** @var array<class-string<resource>, array{fields: array<string, AggregateField>, categories: array<string, AggregateCategory>}> */
+    private array $resourceAggregates = [];
 
     public static function make(): self
     {
@@ -253,6 +261,27 @@ final class FilamentAiAssistantPlugin implements Plugin
     public function allowsField(string $resource, string $path): bool
     {
         return $this->fieldFilter === null || ($this->fieldFilter)($resource, $path);
+    }
+
+    /**
+     * @param  class-string<resource>  $resource
+     * @param  array<string, AggregateField>  $fields
+     * @param  array<string, AggregateCategory>  $categories
+     */
+    public function aggregatesFor(string $resource, array $fields = [], array $categories = []): self
+    {
+        $this->resourceAggregates[$resource] = ['fields' => $fields, 'categories' => $categories];
+
+        return $this;
+    }
+
+    /**
+     * @param  class-string<resource>  $resource
+     * @return array{fields: array<string, AggregateField>, categories: array<string, AggregateCategory>}
+     */
+    public function getResourceAggregates(string $resource): array
+    {
+        return $this->resourceAggregates[$resource] ?? ['fields' => [], 'categories' => []];
     }
 
     public function canUse(): bool

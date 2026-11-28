@@ -115,6 +115,7 @@ final class AssistantPackageTest extends TestCase
             $table->string('code')->nullable();
             $table->json('translations')->nullable();
             $table->string('secret_code')->nullable();
+            $table->decimal('price', 10, 2)->nullable();
             $table->boolean('published')->default(false);
         });
 
@@ -157,6 +158,59 @@ final class AssistantPackageTest extends TestCase
 
         $this->assertStringContainsString('Respond in the language of the user', $instructions);
         $this->assertStringContainsString('A draft is not a saved change.', $instructions);
+    }
+
+    public function test_aggregate_counts_across_pages_and_excludes_records_denied_by_the_policy(): void
+    {
+        Entry::query()->insert(array_fill(0, 252, ['name' => 'Visible record']));
+        $hidden = Entry::query()->create(['name' => 'Hidden record']);
+        config(['assistant-test.view_denied' => $hidden->id]);
+        $agent = new AssistantAgent(app(ResourceRegistry::class), app(DraftStore::class),
+            currentList: ['resource' => 'entries', 'label' => 'Entries'],
+            selection: ['resource' => 'entries', 'label' => 'Entries', 'records' => [
+                ['id' => '1', 'label' => 'Visible record'],
+                ['id' => (string) $hidden->id, 'label' => 'Hidden record'],
+            ]]);
+        $tool = collect($agent->tools())->first(fn ($tool): bool => $tool->name() === 'aggregate_records');
+
+        $this->assertSame(252, json_decode($tool->handle(new ToolRequest(['operation' => 'count'])), true)['value']);
+        $this->assertSame(1, json_decode($tool->handle(new ToolRequest(['operation' => 'count', 'scope' => 'selection'])), true)['value']);
+    }
+
+    public function test_aggregate_rejects_resources_and_fields_outside_its_allowed_scope(): void
+    {
+        $tool = collect(app(AssistantAgent::class)->tools())->first(fn ($tool): bool => $tool->name() === 'aggregate_records');
+        $requests = [
+            ['resource' => 'users', 'operation' => 'count'],
+            ['resource' => 'entries', 'operation' => 'sum', 'field' => 'secret_code'],
+            ['resource' => 'entries', 'operation' => 'count', 'group_by' => 'secret_code'],
+            ['resource' => 'entries', 'operation' => 'count', 'filters' => [['field' => 'published', 'values' => ['unknown']]]],
+            ['resource' => 'entries', 'operation' => 'count', 'scope' => 'selection'],
+        ];
+
+        foreach ($requests as $request) {
+            $this->assertArrayHasKey('error', json_decode($tool->handle(new ToolRequest($request)), true));
+        }
+    }
+
+    public function test_aggregate_numeric_operations_keep_decimal_values_and_skip_empty_fields(): void
+    {
+        Entry::query()->create(['name' => 'Small', 'price' => '10.10', 'published' => true]);
+        Entry::query()->create(['name' => 'Large', 'price' => '20.21', 'published' => true]);
+        Entry::query()->create(['name' => 'Missing price', 'published' => true]);
+        Entry::query()->create(['name' => 'Excluded', 'price' => '100.99']);
+        $tool = collect(app(AssistantAgent::class)->tools())->first(fn ($tool): bool => $tool->name() === 'aggregate_records');
+
+        foreach (['sum' => '30.31', 'avg' => '15.16', 'min' => '10.10', 'max' => '20.21'] as $operation => $expected) {
+            $result = json_decode($tool->handle(new ToolRequest([
+                'resource' => 'entries', 'operation' => $operation, 'field' => 'price',
+                'filters' => [['field' => 'published', 'values' => ['1']]],
+            ])), true);
+
+            $this->assertSame($expected, $result['value']);
+            $this->assertSame(3, $result['records']);
+            $this->assertSame(2, $result['samples']);
+        }
     }
 
     public function test_the_chat_gives_the_agent_the_authorized_current_record_for_this_message(): void
@@ -1287,6 +1341,10 @@ final class FixturePanelProvider extends PanelProvider
             ->resources([EntryResource::class, ReadOnlyEntryResource::class])
             ->plugin(FilamentAiAssistantPlugin::make()
                 ->actionsFor(EntryResource::class, ['publish', 'unpublish', 'delete'])
+                ->aggregatesFor(EntryResource::class,
+                    fields: ['price' => ['label' => 'Price']],
+                    categories: ['published' => ['label' => 'Visibility', 'options' => ['0' => 'Draft', '1' => 'Published']]],
+                )
                 ->authorizeUsing(fn (FixtureUser $user): bool => (bool) $user->allowed));
     }
 }
@@ -1318,7 +1376,7 @@ final class EntryPolicy
 
     public function view(FixtureUser $user, Entry $entry): bool
     {
-        return true;
+        return config('assistant-test.view_denied') !== $entry->id;
     }
 
     public function create(FixtureUser $user): bool
