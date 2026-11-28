@@ -361,6 +361,9 @@
             @error('message')
                 <p id="fia-error-{{ $this->getId() }}" role="alert" class="fia-error">{{ $message }}</p>
             @enderror
+            @if ($budgetNotice && ! $errors->has('message'))
+                <p class="fia-action-warning" role="status">{{ $budgetNotice }}</p>
+            @endif
             <p class="fia-review-note">
                 <x-filament::icon icon="heroicon-o-shield-check" class="fia-icon" aria-hidden="true" />
                 <span>{{ __('filament-ai-assistant::assistant.review_note') }}</span>

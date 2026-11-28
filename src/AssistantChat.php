@@ -2,6 +2,7 @@
 
 namespace Alareqi\FilamentAiAssistant;
 
+use Closure;
 use Filament\Facades\Filament;
 use Illuminate\Contracts\View\View;
 use Illuminate\Support\Facades\Log;
@@ -9,6 +10,7 @@ use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\HtmlString;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
+use Laravel\Ai\Responses\AgentResponse;
 use Livewire\Attributes\Locked;
 use Livewire\Component;
 use Ramsey\Uuid\Uuid;
@@ -86,6 +88,7 @@ final class AssistantChat extends Component
             'hasOlderMessages' => $this->hasOlderMessages,
             'quickPrompts' => FilamentAiAssistantPlugin::current()?->getQuickPrompts() ?? [],
             'liveProgressEnabled' => $this->supportsLiveProgress(),
+            'budgetNotice' => app(TokenBudget::class)->notice($this->scope),
         ]);
     }
 
@@ -361,7 +364,6 @@ final class AssistantChat extends Component
             return;
         }
 
-        RateLimiter::hit($key);
         $agentHistory = $recordExplicitlyChosen ? array_slice($this->history, 0, -2) : $this->history;
         $agent = new AssistantAgent(
             $resources,
@@ -376,15 +378,26 @@ final class AssistantChat extends Component
         );
 
         try {
-            $response = $agent->prompt(
-                $originalMessage,
-                provider: config('filament-ai-assistant.provider'),
-                model: config('filament-ai-assistant.model'),
-                timeout: 20,
-            );
+            $response = app(TokenBudget::class)->run($this->scope, function (?Closure $recordTokens) use ($agent, $key, $originalMessage): AgentResponse {
+                $agent->trackTokensUsing($recordTokens);
+                RateLimiter::hit($key);
+
+                return $agent->prompt(
+                    $originalMessage,
+                    provider: config('filament-ai-assistant.provider'),
+                    model: config('filament-ai-assistant.model'),
+                    timeout: 20,
+                );
+            });
         } catch (Throwable $exception) {
             Log::warning('Filament AI assistant could not complete a request.', ['exception_type' => $exception::class]);
             $this->addError('message', __('filament-ai-assistant::assistant.errors.provider'));
+
+            return;
+        }
+
+        if (is_string($response)) {
+            $this->addError('message', $response);
 
             return;
         }
@@ -408,8 +421,8 @@ final class AssistantChat extends Component
         $this->saveTurn($userText, $text, $choice === null ? null : $originalMessage);
     }
 
-    /** @return (\Closure(string): void)|null */
-    private function progressStream(): ?\Closure
+    /** @return (Closure(string): void)|null */
+    private function progressStream(): ?Closure
     {
         if (app()->runningUnitTests() || ! $this->supportsLiveProgress()) {
             return null;

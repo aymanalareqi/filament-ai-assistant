@@ -17,6 +17,7 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\ServiceProvider;
 use Illuminate\Support\Str;
+use Laravel\Ai\Events\StepCompleted;
 use Livewire\Component;
 use Livewire\Livewire;
 use Throwable;
@@ -42,6 +43,11 @@ final class FilamentAiAssistantServiceProvider extends ServiceProvider
             Css::make('chat', __DIR__.'/../resources/css/chat.css'),
         ], 'alareqi/filament-ai-assistant');
 
+        Event::listen(StepCompleted::class, static function (StepCompleted $event): void {
+            if ($event->agent instanceof AssistantAgent) {
+                $event->agent->recordStepTokens($event->response->usage->totalTokens());
+            }
+        });
         Event::listen(ActionCalling::class, static fn (Action $action) => app(ActionProposalStore::class)->claimConfirmation($action));
         Event::listen(ActionCalled::class, static fn (Action $action) => app(AssistantActivityRecorder::class)->actionReturned($action));
         Event::listen(RecordSaved::class, static fn (Model $record, array $data, Page $page) => app(AssistantActivityRecorder::class)->rememberSavedRecord($page, $record));

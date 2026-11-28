@@ -86,6 +86,13 @@ return [
         'dates' => 'This date range is not valid or is unavailable for these records.',
         'other' => 'Other',
     ],
+    'budget' => [
+        'daily_near' => 'Daily AI budget: :used of :limit tokens used. Resets :reset.',
+        'monthly_near' => 'Monthly AI budget: :used of :limit tokens used. Resets :reset.',
+        'daily_reached' => 'Daily AI budget reached (:used of :limit tokens). Resets :reset.',
+        'monthly_reached' => 'Monthly AI budget reached (:used of :limit tokens). Resets :reset.',
+        'busy' => 'The assistant is answering another message. Try again when it finishes.',
+    ],
     'errors' => [
         'current_list_unavailable' => 'This list is no longer available. Refresh the page or open another list.',
         'choice_pending' => 'Choose a record or cancel the selection before sending another message.',

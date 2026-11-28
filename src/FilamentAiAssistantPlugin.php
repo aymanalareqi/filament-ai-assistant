@@ -31,6 +31,9 @@ final class FilamentAiAssistantPlugin implements Plugin
     /** @var bool|(Closure(): bool)|null */
     private bool|Closure|null $liveProgress = null;
 
+    /** @var array{daily_budget: ?int, monthly_budget: ?int, warn_at_percentage: int}|null */
+    private ?array $tokenBudget = null;
+
     private ?Closure $authorizer = null;
 
     private ?Closure $activityAuthorizer = null;
@@ -144,6 +147,26 @@ final class FilamentAiAssistantPlugin implements Plugin
         return $this->liveProgress instanceof Closure
             ? ($this->liveProgress)()
             : ($this->liveProgress ?? (bool) config('filament-ai-assistant.live_progress', true));
+    }
+
+    public function tokenBudget(?int $daily = null, ?int $monthly = null, int $warnAtPercentage = 80): self
+    {
+        $this->tokenBudget = ['daily_budget' => $daily, 'monthly_budget' => $monthly, 'warn_at_percentage' => $warnAtPercentage];
+
+        return $this;
+    }
+
+    /** @return array{daily_budget: ?int, monthly_budget: ?int, warn_at_percentage: int} */
+    public function getTokenBudget(): array
+    {
+        $settings = $this->tokenBudget ?? config('filament-ai-assistant.token_budget', []);
+        $positive = static fn (mixed $value): ?int => filter_var($value, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]) ?: null;
+
+        return [
+            'daily_budget' => $positive($settings['daily_budget'] ?? null),
+            'monthly_budget' => $positive($settings['monthly_budget'] ?? null),
+            'warn_at_percentage' => min(100, $positive($settings['warn_at_percentage'] ?? null) ?? 80),
+        ];
     }
 
     /** @param list<QuickPrompt>|(Closure(): list<QuickPrompt>) $prompts */

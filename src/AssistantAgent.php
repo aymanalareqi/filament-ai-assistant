@@ -38,6 +38,9 @@ final class AssistantAgent implements Agent, Conversational, HasTools
     /** @var array{resource: string, record_id: ?string, record_ids: list<string>, options: list<array{id: string, label: string}>}|null */
     private ?array $actionChoice = null;
 
+    /** @var (Closure(int): void)|null */
+    private ?Closure $recordTokens = null;
+
     /**
      * @param  list<array{role: string, text: string}>  $history
      * @param  array{resource: string, record_id: string, resource_label: string, record_label: string, can_edit: bool}|null  $currentRecord
@@ -89,6 +92,19 @@ final class AssistantAgent implements Agent, Conversational, HasTools
     {
         foreach ($this->history as $message) {
             yield $message['role'] === 'user' ? new UserMessage($message['text']) : new AssistantMessage($message['text']);
+        }
+    }
+
+    /** @param (Closure(int): void)|null $recordTokens */
+    public function trackTokensUsing(?Closure $recordTokens): void
+    {
+        $this->recordTokens = $recordTokens;
+    }
+
+    public function recordStepTokens(int $tokens): void
+    {
+        if ($this->recordTokens !== null) {
+            ($this->recordTokens)($tokens);
         }
     }
 

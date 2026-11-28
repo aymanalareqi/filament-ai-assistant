@@ -12,6 +12,7 @@ use Alareqi\FilamentAiAssistant\DraftStore;
 use Alareqi\FilamentAiAssistant\FilamentAiAssistantPlugin;
 use Alareqi\FilamentAiAssistant\FilamentAiAssistantServiceProvider;
 use Alareqi\FilamentAiAssistant\ResourceRegistry;
+use Alareqi\FilamentAiAssistant\TokenBudget;
 use BladeUI\Heroicons\BladeHeroiconsServiceProvider;
 use BladeUI\Icons\BladeIconsServiceProvider;
 use Filament\Actions\Action;
@@ -44,13 +45,17 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Foundation\Auth\User;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Schema as StorageSchema;
 use Illuminate\Validation\ValidationException;
 use Laravel\Ai\AiServiceProvider;
 use Laravel\Ai\Prompts\AgentPrompt;
+use Laravel\Ai\Responses\Data\Meta;
+use Laravel\Ai\Responses\Data\TextUsage;
 use Laravel\Ai\Responses\Data\ToolCall;
+use Laravel\Ai\Responses\TextResponse;
 use Laravel\Ai\Tools\Request as ToolRequest;
 use Livewire\Livewire;
 use Livewire\LivewireServiceProvider;
@@ -159,6 +164,95 @@ final class AssistantPackageTest extends TestCase
 
         $this->assertStringContainsString('Respond in the language of the user', $instructions);
         $this->assertStringContainsString('A draft is not a saved change.', $instructions);
+    }
+
+    public function test_daily_token_budget_warns_once_near_the_limit_and_blocks_new_chats_until_the_next_day(): void
+    {
+        config(['filament-ai-assistant.token_budget' => ['daily_budget' => '100', 'warn_at_percentage' => '75']]);
+        $this->travelTo(now()->startOfMonth()->addHours(10));
+        AssistantAgent::fake([
+            new TextResponse('First response.', new TextUsage(57, 20, cacheReadInputTokens: 10, reasoningTokens: 5), new Meta),
+            new TextResponse('Second response.', new TextUsage(20, 12), new Meta),
+            new TextResponse('Budget reset.', new TextUsage(2, 1), new Meta),
+        ])->preventStrayPrompts();
+
+        $chat = Livewire::test(AssistantChat::class)
+            ->assertDontSee('Daily AI budget')
+            ->set('message', 'First request')->call('send')->assertHasNoErrors()
+            ->assertSee('77 of 100 tokens used')
+            ->set('message', 'Second request')->call('send')->assertHasNoErrors()
+            ->assertSee('109 of 100 tokens');
+
+        $chat->call('clearChat')->set('message', 'Blocked request')->call('send')
+            ->assertHasErrors('message')->assertSee('Daily AI budget reached');
+        AssistantAgent::assertNotPrompted('Blocked request');
+        $this->assertDatabaseHas('filament_ai_assistant_token_usage', ['usage_date' => today()->toDateString(), 'tokens' => 109]);
+
+        $this->travel(1)->day();
+        $chat->set('message', 'Next day request')->call('send')->assertHasNoErrors()->assertSee('Budget reset.');
+        $this->assertDatabaseHas('filament_ai_assistant_token_usage', ['usage_date' => today()->toDateString(), 'tokens' => 3]);
+    }
+
+    public function test_monthly_budget_rolls_up_daily_usage_and_the_panel_can_override_the_config(): void
+    {
+        config(['filament-ai-assistant.token_budget.daily_budget' => 1]);
+        FilamentAiAssistantPlugin::current()->tokenBudget(daily: 60, monthly: 100, warnAtPercentage: 90);
+        $this->travelTo(now()->startOfMonth()->addHours(10));
+        AssistantAgent::fake([
+            new TextResponse('First day.', new TextUsage(25, 25), new Meta),
+            new TextResponse('Next day.', new TextUsage(45, 10), new Meta),
+            new TextResponse('New month.', new TextUsage(25, 20), new Meta),
+        ])->preventStrayPrompts();
+
+        $chat = Livewire::test(AssistantChat::class)->set('message', 'First day')->call('send')->assertHasNoErrors();
+        $this->travel(1)->day();
+        $chat->set('message', 'Next day')->call('send')->assertHasNoErrors()->assertSee('Monthly AI budget reached (105 of 100 tokens)');
+        $chat->set('message', 'Monthly blocked')->call('send')->assertHasErrors('message');
+        AssistantAgent::assertNotPrompted('Monthly blocked');
+
+        $this->travelTo(now()->addMonthNoOverflow()->startOfMonth());
+        $chat->set('message', 'New month')->call('send')->assertHasNoErrors()->assertSee('New month.');
+    }
+
+    public function test_token_budget_keeps_reported_usage_from_a_failed_turn_and_blocks_only_its_admin(): void
+    {
+        FilamentAiAssistantPlugin::current()->tokenBudget(daily: 100);
+        $scope = FilamentAiAssistantPlugin::current()->chatScope();
+        $budget = app(TokenBudget::class);
+
+        try {
+            $budget->run($scope, function (\Closure $record): never {
+                $record(100);
+
+                throw new \RuntimeException('Simulated provider failure after a completed step');
+            });
+            $this->fail('The simulated provider error should propagate.');
+        } catch (\RuntimeException $exception) {
+            $this->assertSame('Simulated provider failure after a completed step', $exception->getMessage());
+        }
+
+        $this->assertStringContainsString('Daily AI budget reached', $budget->notice($scope));
+        AssistantAgent::fake([new TextResponse('Other admin response.', new TextUsage(2, 2), new Meta)])->preventStrayPrompts();
+        $this->actingAs(FixtureUser::query()->create(['allowed' => true]));
+        Livewire::test(AssistantChat::class)->set('message', 'Other admin request')->call('send')
+            ->assertHasNoErrors()->assertSee('Other admin response.');
+    }
+
+    public function test_budget_admission_does_not_send_a_second_request_for_the_same_scope_while_one_is_running(): void
+    {
+        FilamentAiAssistantPlugin::current()->tokenBudget(daily: 100);
+        $scope = FilamentAiAssistantPlugin::current()->chatScope();
+        $lock = Cache::lock('filament-ai-assistant:token-budget:'.$scope, 180);
+        $this->assertTrue($lock->get());
+        AssistantAgent::fake()->preventStrayPrompts();
+
+        try {
+            Livewire::test(AssistantChat::class)->set('message', 'Do not send concurrently')->call('send')
+                ->assertHasErrors('message')->assertSee('The assistant is answering another message.');
+            AssistantAgent::assertNeverPrompted();
+        } finally {
+            $lock->release();
+        }
     }
 
     public function test_aggregate_counts_across_pages_and_excludes_records_denied_by_the_policy(): void
