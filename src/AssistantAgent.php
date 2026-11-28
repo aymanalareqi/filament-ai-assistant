@@ -307,7 +307,7 @@ final class AssistantAgent implements Agent, Conversational, HasTools
                     'resource' => $resourceSchema($schema)->description('Resource ID from list_resources. Omit to aggregate the current resource list.'),
                     'operation' => $schema->string()->enum(RecordAggregates::OPERATIONS)->required(),
                     'field' => $schema->string()->description('Numeric field ID from describe_aggregates. Required except for count.'),
-                    'group_by' => $schema->string()->description('Category field ID from describe_aggregates. Use only with count.'),
+                    'group_by' => $schema->string()->description('Category field ID from describe_aggregates. A grouped count returns both the overall count and counts for the options, including Yes/No for boolean categories.'),
                     'scope' => $schema->string()->enum(['resource', 'selection'])->description('Use selection only when the user asks about the checked rows.'),
                     'period' => $schema->string()->enum(RecordAggregates::PERIODS)->description('Relative period based on creation date in the application timezone.'),
                     'from' => $schema->string()->description('Inclusive creation date (YYYY-MM-DD), without period.'),

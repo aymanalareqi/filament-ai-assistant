@@ -5,7 +5,10 @@ namespace Alareqi\FilamentAiAssistant;
 use Brick\Math\BigDecimal;
 use Brick\Math\RoundingMode;
 use Carbon\CarbonImmutable;
+use Filament\Resources\Pages\ListRecords;
 use Filament\Resources\Resource;
+use Filament\Tables\Filters\SelectFilter;
+use Filament\Tables\Filters\TernaryFilter;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Validation\ValidationException;
@@ -13,7 +16,7 @@ use Illuminate\Validation\ValidationException;
 /**
  * @phpstan-import-type AggregateField from FilamentAiAssistantPlugin
  *
- * @phpstan-type Category array{label: string, options: array<string, string>}
+ * @phpstan-type Category array{label: string, options: array<array-key, string>, filter?: SelectFilter}
  * @phpstan-type AggregateInput array{operation: string, field?: string, group_by?: string, period?: string, from?: string, to?: string, filters?: list<array{field: string, values: list<string>}>}
  */
 final class RecordAggregates
@@ -22,7 +25,7 @@ final class RecordAggregates
 
     public const PERIODS = ['today', 'yesterday', 'this_month', 'this_year'];
 
-    public function __construct(private ResourceRegistry $resources) {}
+    public function __construct(private ResourceRegistry $resources, private NativeResourceActions $nativeActions) {}
 
     /** @return array<string, mixed> */
     public function describe(string $id): array
@@ -34,14 +37,17 @@ final class RecordAggregates
         return [
             'resource' => $resource::getPluralModelLabel(),
             'operations' => $definition['fields'] === [] ? ['count'] : self::OPERATIONS,
-            'date_field' => $this->dateColumn($resource, $model) === null ? null : 'created_at',
+            'date_field' => $this->dateColumn($resource, $model) === null ? null : $model->getCreatedAtColumn(),
             'today' => now()->toDateString(),
             'timezone' => config('app.timezone'),
             'fields' => $definition['fields'] === [] ? (object) [] : array_map(fn (array $field): array => [
                 'label' => value($field['label']),
                 'unit' => $field['unit'] ?? null,
             ], $definition['fields']),
-            'categories' => (object) $definition['categories'],
+            'categories' => (object) array_map(fn (array $category): array => [
+                'label' => $category['label'],
+                'options' => (object) $category['options'],
+            ], $definition['categories']),
         ];
     }
 
@@ -55,7 +61,7 @@ final class RecordAggregates
         $resource = $this->resources->resource($id);
         $query = $resource::getEloquentQuery();
         $model = $query->getModel();
-        $definition = $this->definition($resource);
+        $definition = $this->definition($resource, isset($args['group_by']) || filled($args['filters'] ?? []));
         $operation = $args['operation'];
         $fieldName = $args['field'] ?? null;
         $group = $args['group_by'] ?? null;
@@ -77,7 +83,16 @@ final class RecordAggregates
 
         $filters = $this->applyCategories($query, $definition['categories'], $args['filters'] ?? []);
         $dates = $this->applyDates($query, $resource, $args);
-        $result = $this->collectStatistics($query, $resource, $fieldName, $group, $operation, $field['scale'] ?? 2);
+        $category = $group === null ? null : $definition['categories'][$group];
+        $nativeFilter = $category['filter'] ?? null;
+        $result = $this->collectStatistics($query, $resource, $fieldName, $nativeFilter === null ? $group : null, $operation, $field['scale'] ?? 2);
+
+        if ($category !== null) {
+            $result['group_label'] = $category['label'];
+            $result['groups'] = $nativeFilter === null
+                ? $this->labelGroups($result['groups'], $category['options'])
+                : $this->nativeGroupCounts($query, $resource, $nativeFilter, $category['options']);
+        }
 
         return [
             'resource' => $resource::getPluralModelLabel(),
@@ -85,7 +100,6 @@ final class RecordAggregates
             'scope' => $selectedIds === null ? 'resource' : 'selection',
             ...$result,
             ...($field === null ? [] : ['field' => value($field['label']), 'unit' => $field['unit'] ?? null]),
-            ...($group === null ? [] : ['groups' => $this->labelGroups($result['groups'], $definition['categories'][$group]['options'])]),
             'filters' => $filters,
             'date_range' => $dates,
         ];
@@ -95,19 +109,59 @@ final class RecordAggregates
      * @param  class-string<resource>  $resource
      * @return array{fields: array<string, AggregateField>, categories: array<string, Category>}
      */
-    private function definition(string $resource): array
+    private function definition(string $resource, bool $discoverCategories = true): array
     {
         $plugin = FilamentAiAssistantPlugin::current();
         $definition = $plugin->getResourceAggregates($resource);
         $allowed = fn (string $name): bool => $plugin->allowsField($resource, $name);
 
+        $categories = $discoverCategories ? $this->discoverCategories($resource) : [];
+
         return [
             'fields' => array_filter($definition['fields'], $allowed, ARRAY_FILTER_USE_KEY),
-            'categories' => array_map(fn (array $category): array => [
+            'categories' => array_replace($categories, array_map(fn (array $category): array => [
                 'label' => value($category['label']),
                 'options' => value($category['options']),
-            ], array_filter($definition['categories'], $allowed, ARRAY_FILTER_USE_KEY)),
+            ], array_filter($definition['categories'], $allowed, ARRAY_FILTER_USE_KEY))),
         ];
+    }
+
+    /**
+     * @param  class-string<resource>  $resource
+     * @return array<string, Category>
+     */
+    private function discoverCategories(string $resource): array
+    {
+        $page = $this->nativeActions->page($resource, 'table', null);
+        if (! $page instanceof ListRecords) {
+            return [];
+        }
+
+        $plugin = FilamentAiAssistantPlugin::current();
+        $categories = [];
+        foreach ($page->getTable()->getFilters() as $name => $filter) {
+            if (! in_array($filter::class, [SelectFilter::class, TernaryFilter::class], true)
+                || $filter->hasRelationship()
+                || ! $plugin->allowsField($resource, $name)
+                || ! $plugin->allowsField($resource, $filter->getAttribute())) {
+                continue;
+            }
+
+            $options = $filter instanceof TernaryFilter
+                ? [1 => $filter->getTrueLabel(), 0 => $filter->getFalseLabel()]
+                : $filter->getOptions();
+            $options = collect($options)->mapWithKeys(fn (mixed $label, int|string $key): array => match (true) {
+                is_array($label) => $label,
+                is_string($label) => [$key => $label],
+                default => [],
+            })->filter(fn (mixed $label): bool => is_string($label) && filled($label))->all();
+
+            if ($options !== [] && ! array_key_exists('', $options)) {
+                $categories[$name] = ['label' => (string) $filter->getLabel(), 'options' => $options, 'filter' => $filter];
+            }
+        }
+
+        return $categories;
     }
 
     /**
@@ -118,6 +172,7 @@ final class RecordAggregates
     private function applyCategories(Builder $query, array $categories, array $filters): array
     {
         $applied = [];
+        $base = clone $query;
         foreach ($filters as $filter) {
             $column = $filter['field'];
             $category = $categories[$column] ?? null;
@@ -126,7 +181,11 @@ final class RecordAggregates
                 $this->invalid('filter');
             }
 
-            $query->whereIn($query->qualifyColumn($column), $values);
+            if (isset($category['filter'])) {
+                $this->applyNativeFilter($query, $base, $category['filter'], $values);
+            } else {
+                $query->whereIn($query->qualifyColumn($column), $values);
+            }
             $applied[] = [
                 'field' => $category['label'],
                 'values' => array_map(fn (string $value): string => $category['options'][$value], $values),
@@ -134,6 +193,49 @@ final class RecordAggregates
         }
 
         return $applied;
+    }
+
+    /** @param list<string> $values */
+    private function applyNativeFilter(Builder $query, Builder $base, SelectFilter $filter, array $values): void
+    {
+        $key = $query->getModel()->getQualifiedKeyName();
+        $base = (clone $base)->reorder()->select($key);
+        $states = $filter->isMultiple()
+            ? [['values' => $values]]
+            : array_map(fn (string $value): array => ['value' => $value], $values);
+
+        // Intersect with the authorized resource query even if a native filter changes its base query.
+        $query->where(function (Builder $group) use ($key, $base, $filter, $states): void {
+            foreach ($states as $state) {
+                $filtered = $filter->applyToBaseQuery(clone $base, $state);
+                $filtered->where(fn (Builder $scope): Builder => $filter->apply($scope, $state));
+                $filtered = $filtered->reorder()->select($key)->toBase();
+
+                if ($filtered->toSql() === $base->toSql() && $filtered->getBindings() === $base->getBindings()) {
+                    $this->invalid('filter');
+                }
+
+                $group->orWhereIn($key, $filtered);
+            }
+        });
+    }
+
+    /**
+     * @param  class-string<resource>  $resource
+     * @param  array<array-key, string>  $options
+     * @return list<array{label: string, count: int}>
+     */
+    private function nativeGroupCounts(Builder $query, string $resource, SelectFilter $filter, array $options): array
+    {
+        $groups = [];
+        foreach ($options as $value => $label) {
+            $groupQuery = clone $query;
+            $this->applyNativeFilter($groupQuery, $query, $filter, [(string) $value]);
+            $count = $this->collectStatistics($groupQuery, $resource, null, null, 'count', 0)['records'];
+            $groups[] = ['label' => $label, 'count' => $count];
+        }
+
+        return $groups;
     }
 
     /** @param class-string<resource> $resource */

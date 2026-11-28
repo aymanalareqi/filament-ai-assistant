@@ -36,6 +36,7 @@ use Filament\Resources\Resource;
 use Filament\Schemas\Schema;
 use Filament\Schemas\SchemasServiceProvider;
 use Filament\Support\SupportServiceProvider;
+use Filament\Tables\Filters\TernaryFilter;
 use Filament\Tables\Table;
 use Filament\Tables\TablesServiceProvider;
 use Filament\Widgets\WidgetsServiceProvider;
@@ -211,6 +212,22 @@ final class AssistantPackageTest extends TestCase
             $this->assertSame(3, $result['records']);
             $this->assertSame(2, $result['samples']);
         }
+    }
+
+    public function test_aggregate_discovery_runs_the_native_filter_rules_and_omits_hidden_filters(): void
+    {
+        Entry::query()->create(['name' => 'Visible code', 'code' => 'sample']);
+        Entry::query()->create(['name' => 'Missing code']);
+        $tools = collect(app(AssistantAgent::class)->tools())->keyBy(fn ($tool): string => $tool->name());
+        $description = json_decode($tools['describe_aggregates']->handle(new ToolRequest(['resource' => 'entries'])), true);
+        $result = json_decode($tools['aggregate_records']->handle(new ToolRequest([
+            'resource' => 'entries', 'operation' => 'count', 'filters' => [['field' => 'code', 'values' => ['1']]],
+        ])), true);
+
+        $this->assertArrayNotHasKey('secret_code', $description['categories']);
+        $this->assertSame(['1' => 'Has a code', '0' => 'Missing code'], $description['categories']['code']['options']);
+        $this->assertSame(1, $result['value']);
+        $this->assertSame([['field' => 'Code availability', 'values' => ['Has a code']]], $result['filters']);
     }
 
     public function test_the_chat_gives_the_agent_the_authorized_current_record_for_this_message(): void
@@ -1343,7 +1360,6 @@ final class FixturePanelProvider extends PanelProvider
                 ->actionsFor(EntryResource::class, ['publish', 'unpublish', 'delete'])
                 ->aggregatesFor(EntryResource::class,
                     fields: ['price' => ['label' => 'Price']],
-                    categories: ['published' => ['label' => 'Visibility', 'options' => ['0' => 'Draft', '1' => 'Published']]],
                 )
                 ->authorizeUsing(fn (FixtureUser $user): bool => (bool) $user->allowed));
     }
@@ -1429,10 +1445,17 @@ final class EntryResource extends Resource
             ]);
         }
 
-        return $table->toolbarActions([
-            ...$publishActions,
-            DeleteBulkAction::make()->authorizeIndividualRecords('delete')->modalDescription('Native toolbar delete description.'),
-        ]);
+        return $table
+            ->filters([
+                TernaryFilter::make('published')->label('Visibility'),
+                TernaryFilter::make('code')->label('Code availability')->nullable()
+                    ->trueLabel('Has a code')->falseLabel('Missing code'),
+                TernaryFilter::make('secret_code')->hidden(),
+            ])
+            ->toolbarActions([
+                ...$publishActions,
+                DeleteBulkAction::make()->authorizeIndividualRecords('delete')->modalDescription('Native toolbar delete description.'),
+            ]);
     }
 
     public static function form(Schema $schema): Schema
