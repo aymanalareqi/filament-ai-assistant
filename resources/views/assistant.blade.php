@@ -423,6 +423,12 @@
             @endif
         >
             <div class="fia-input">
+                @if (config('filament-ai-assistant.browser_dictation'))
+                    <div class="fia-transcript" x-show="listening && preview" x-cloak
+                        x-effect="if (preview) $nextTick(() => { $el.scrollTop = $el.scrollHeight })">
+                        <span dir="auto" x-text="preview"></span>
+                    </div>
+                @endif
                 <label class="fia-sr-only" for="fia-message-{{ $this->getId() }}">{{ __('filament-ai-assistant::assistant.message') }}</label>
                 <textarea id="fia-message-{{ $this->getId() }}" x-ref="message" wire:model="message"
                     wire:loading.attr="readonly" wire:target="send, answerActionChoice, chooseAction" rows="2" maxlength="2000" dir="auto"
@@ -447,7 +453,6 @@
                         {{ __('filament-ai-assistant::assistant.dictation.continue') }}
                     </button>
                 </div>
-                <p class="fia-dictation-feedback" dir="auto" x-text="interim" x-show="interim" x-cloak></p>
                 <p class="fia-dictation-feedback" role="status" aria-live="polite"
                     x-text="(@js(__('filament-ai-assistant::assistant.dictation')))[status] || ''"></p>
             @endif

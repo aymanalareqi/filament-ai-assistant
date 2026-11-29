@@ -400,6 +400,7 @@
 }
 
 .fia-input {
+    position: relative;
     display: flex;
     align-items: end;
     gap: .375rem;
@@ -408,6 +409,25 @@
     border-radius: .875rem;
     background: var(--fia-surface);
 }
+
+.fia-transcript {
+    position: absolute;
+    z-index: 1;
+    inset-block-end: calc(100% + .375rem);
+    inset-inline-end: 0;
+    box-sizing: border-box;
+    inline-size: fit-content;
+    max-inline-size: min(100%, 24rem);
+    max-block-size: min(6rem, 25vh);
+    overflow: auto;
+    overflow-wrap: anywhere;
+    padding: .375rem .625rem;
+    border: 1px solid var(--fia-line);
+    border-radius: .625rem;
+    background: var(--fia-surface);
+    box-shadow: 0 .125rem .5rem rgb(0 0 0 / 10%);
+}
+.fia-transcript span { display: block; text-align: start; }
 
 .fia-input:focus-within { border-color: var(--fia-accent); }
 .fia-compose textarea {

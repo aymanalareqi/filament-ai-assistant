@@ -30,7 +30,7 @@ function phrase(transcript, isFinal) {
 }
 
 for (const api of ['SpeechRecognition', 'webkitSpeechRecognition']) {
-    test(api + ' preserves typing and commits each final phrase once', () => {
+    test(api + ' appends the buffered transcript once after stop', () => {
         const { state, sessions, input, events } = composer(api, 'ar-SA');
         state.toggle();
         state.acceptDisclosure();
@@ -42,14 +42,19 @@ for (const api of ['SpeechRecognition', 'webkitSpeechRecognition']) {
         input.value = 'Manual edit';
         const first = phrase('أهلاً', true);
         session.onresult({ results: [first] });
+        assert.equal(input.value, 'Manual edit');
+        assert.equal(state.preview, 'أهلاً');
         input.value += ' again';
         state.toggle();
         assert.equal(session.stopped, true);
         session.onresult({ results: [first, phrase('وسهلاً', true)] });
+        assert.deepEqual(events, []);
         session.onend();
-        assert.equal(input.value, 'Manual edit أهلاً again وسهلاً');
+        session.onend();
+        assert.equal(state.preview, '');
+        assert.equal(input.value, 'Manual edit again أهلاً وسهلاً');
         assert.equal(state.listening, false);
-        assert.deepEqual(events, ['input', 'input']);
+        assert.deepEqual(events, ['input']);
     });
 }
 
@@ -58,6 +63,7 @@ test('cancellation ignores late results even after a new start', () => {
     state.toggle();
     state.acceptDisclosure();
     assert.equal(sessions[0].lang, 'ar-YE');
+    sessions[0].onresult({ results: [phrase('discard me', true)] });
     state.cancel();
     state.toggle();
     state.acceptDisclosure();
@@ -92,6 +98,7 @@ test('a phrase exceeding the existing message limit preserves the full draft', (
     state.toggle();
     state.acceptDisclosure();
     sessions[0].onresult({ results: [phrase('too long', true)] });
+    sessions[0].onend();
     assert.equal(state.status, 'limit');
     assert.equal(input.value, 'Draft');
     assert.deepEqual(events, []);
@@ -108,4 +115,34 @@ test('privacy notice does not start a microphone until confirmed, invalid locale
     state.toggle();
     state.acceptDisclosure();
     assert.equal(sessions[0].lang, 'ar-YE');
+});
+
+test('natural end uses the latest editable textarea and drops remaining interim speech', () => {
+    const { state, sessions, input, events } = composer();
+    state.toggle();
+    state.acceptDisclosure();
+    const [session] = sessions;
+    session.onresult({ results: [phrase('final', true), phrase('unfinished', false)] });
+    assert.equal(state.preview, 'final unfinished');
+    const replacement = { ...input, value: 'Latest draft' };
+    state.$el.closest = () => ({ querySelector: () => replacement });
+    session.onend();
+    assert.equal(input.value, 'Draft');
+    assert.equal(replacement.value, 'Latest draft final');
+    assert.deepEqual(events, ['input']);
+});
+
+test('readonly composer and error discard pending finals', () => {
+    for (const cause of ['readonly', 'error']) {
+        const { state, sessions, input, events } = composer();
+        state.toggle();
+        state.acceptDisclosure();
+        sessions[0].onresult({ results: [phrase('pending', true)] });
+        if (cause === 'readonly') input.readOnly = true;
+        else sessions[0].onerror({ error: 'network' });
+        sessions[0].onend();
+        assert.equal(input.value, 'Draft');
+        assert.equal(state.preview, '');
+        assert.deepEqual(events, []);
+    }
 });

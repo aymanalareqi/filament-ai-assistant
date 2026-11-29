@@ -17,7 +17,7 @@ return [
         'network' => 'The speech service could not connect. Try again or type your message.',
         'languageError' => 'This language is unavailable. Choose the other language or type your message.',
         'failed' => 'Dictation could not start or continue. You can type your message.',
-        'limit' => 'The last phrase exceeded the message limit. Shorten the draft before dictating more.',
+        'limit' => 'The transcript would exceed the message limit. Shorten the draft before dictating more.',
     ],
     'confirm_save' => 'Confirm and save',
     'confirmed_save' => 'Saved the confirmed input.',

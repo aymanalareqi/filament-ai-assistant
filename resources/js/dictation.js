@@ -10,7 +10,9 @@ window.filamentAssistantDictation = function (language = 'ar-YE') {
         disclosing: false,
         listening: false,
         stopping: false,
+        finalText: '',
         interim: '',
+        get preview() { return [this.finalText, this.interim].filter(Boolean).join(' '); },
         status: '',
 
         toggle() {
@@ -38,34 +40,17 @@ window.filamentAssistantDictation = function (language = 'ar-YE') {
                 session.lang = this.language;
                 session.continuous = true;
                 session.interimResults = true;
-                let committed = 0;
 
                 session.onresult = ({ results }) => {
                     if (active !== session) return;
-                    if (!input.isConnected || input.disabled || input.readOnly) {
-                        this.cancel();
-                        return;
+                    const finals = [];
+                    const interim = [];
+                    for (const result of Array.from(results)) {
+                        const text = result[0].transcript.trim();
+                        if (text) (result.isFinal ? finals : interim).push(text);
                     }
-                    const pending = [];
-                    for (let i = committed; i < results.length; i++) {
-                        const text = results[i][0].transcript.trim();
-                        if (!results[i].isFinal) {
-                            pending.push(text);
-                            continue;
-                        }
-                        committed = i + 1;
-                        if (!text) continue;
-                        const separator = input.value && !/\s$/.test(input.value) ? ' ' : '';
-                        const next = input.value + separator + text;
-                        if (input.maxLength >= 0 && next.length > input.maxLength) {
-                            this.cancel();
-                            this.status = 'limit';
-                            return;
-                        }
-                        input.value = next;
-                        input.dispatchEvent(new Event('input', { bubbles: true }));
-                    }
-                    this.interim = pending.join(' ');
+                    this.finalText = finals.join(' ');
+                    this.interim = interim.join(' ');
                 };
                 session.onerror = ({ error }) => {
                     if (active !== session) return;
@@ -77,7 +62,19 @@ window.filamentAssistantDictation = function (language = 'ar-YE') {
                     })[error] || 'failed';
                 };
                 session.onend = () => {
-                    if (active === session) this.reset();
+                    if (active !== session) return;
+                    const text = this.finalText;
+                    this.reset();
+                    const current = this.$el.closest('form')?.querySelector('textarea');
+                    if (!text || !current?.isConnected || current.disabled || current.readOnly) return;
+                    const separator = current.value && !/\s$/.test(current.value) ? ' ' : '';
+                    const next = current.value + separator + text;
+                    if (current.maxLength >= 0 && next.length > current.maxLength) {
+                        this.status = 'limit';
+                        return;
+                    }
+                    current.value = next;
+                    current.dispatchEvent(new Event('input', { bubbles: true }));
                 };
                 session.start();
             } catch {
@@ -99,6 +96,7 @@ window.filamentAssistantDictation = function (language = 'ar-YE') {
             active = null;
             this.listening = false;
             this.stopping = false;
+            this.finalText = '';
             this.interim = '';
         },
 
