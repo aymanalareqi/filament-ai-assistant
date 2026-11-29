@@ -7,13 +7,10 @@ return [
     'attachment_invalid' => 'Use a supported destination and file count, or upload directly in the native form.',
 
     'dictation' => [
+        'continue' => 'Continue',
         'notice' => 'Your browser may send microphone audio to its speech provider.',
-        'locale' => 'Dictation language',
-        'yemen' => 'Arabic (Yemen)',
-        'saudi' => 'Arabic (Saudi Arabia)',
         'start' => 'Start dictation',
         'stop' => 'Stop dictation',
-        'unsupported' => 'Dictation is unavailable in this browser. You can type your message.',
         'permission' => 'Microphone permission was denied. Allow it in your browser or type your message.',
         'microphone' => 'No microphone was available. Check the input device or type your message.',
         'silent' => 'No speech was detected. Try again or type your message.',

@@ -426,7 +426,34 @@
     overflow: auto;
 }
 .fia-compose textarea::placeholder { color: var(--fia-muted); }
-.fia-send { inline-size: 2.25rem; block-size: 2.25rem; border-radius: .625rem; }
+.fia-send, .fia-mic { flex: none; inline-size: 2.25rem; block-size: 2.25rem; border-radius: .625rem; }
+.fia-mic {
+    display: inline-grid;
+    place-items: center;
+    border: 1px solid var(--fia-line);
+    color: var(--fia-muted);
+    background: var(--fia-surface);
+}
+.fia-mic[aria-pressed="true"], .fia-mic:not(:disabled):hover {
+    border-color: var(--fia-accent);
+    color: var(--fia-accent);
+}
+.fia-mic:focus-visible, .fia-dictation-disclosure button:focus-visible {
+    outline: 2px solid var(--fia-accent);
+    outline-offset: 2px;
+}
+.fia-mic:disabled { opacity: .55; cursor: not-allowed; }
+.fia-dictation-disclosure {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: .35rem .6rem;
+    color: var(--fia-muted);
+    font-size: .75rem;
+}
+.fia-dictation-disclosure button { color: var(--fia-accent); font-weight: 600; text-decoration: underline; }
+.fia-dictation-feedback { color: var(--fia-muted); font-size: .75rem; overflow-wrap: anywhere; }
+.fia-dictation-feedback:empty { display: none; }
 
 .fia-review-note {
     display: flex;

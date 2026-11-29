@@ -5,7 +5,7 @@ import { runInNewContext } from 'node:vm';
 
 const source = readFileSync(new URL('../resources/js/dictation.js', import.meta.url), 'utf8');
 
-function composer(api = 'SpeechRecognition') {
+function composer(api = 'SpeechRecognition', language) {
     const sessions = [];
     class Recognition {
         constructor() { sessions.push(this); }
@@ -20,7 +20,7 @@ function composer(api = 'SpeechRecognition') {
         isConnected: true, value: 'Draft', maxLength: 2000,
         dispatchEvent(event) { events.push(event.type); },
     };
-    const state = window.filamentAssistantDictation();
+    const state = window.filamentAssistantDictation(language);
     state.$el = { closest: () => ({ querySelector: () => input }) };
     return { state, sessions, input, events };
 }
@@ -31,9 +31,9 @@ function phrase(transcript, isFinal) {
 
 for (const api of ['SpeechRecognition', 'webkitSpeechRecognition']) {
     test(api + ' preserves typing and commits each final phrase once', () => {
-        const { state, sessions, input, events } = composer(api);
-        state.language = 'ar-SA';
+        const { state, sessions, input, events } = composer(api, 'ar-SA');
         state.toggle();
+        state.acceptDisclosure();
         const [session] = sessions;
         assert.equal(session.lang, 'ar-SA');
         session.onresult({ results: [phrase('أهلاً', false)] });
@@ -56,9 +56,11 @@ for (const api of ['SpeechRecognition', 'webkitSpeechRecognition']) {
 test('cancellation ignores late results even after a new start', () => {
     const { state, sessions, input, events } = composer();
     state.toggle();
+    state.acceptDisclosure();
     assert.equal(sessions[0].lang, 'ar-YE');
     state.cancel();
     state.toggle();
+    state.acceptDisclosure();
     sessions[0].onresult({ results: [phrase('late', true)] });
     sessions[0].onend();
     assert.equal(input.value, 'Draft');
@@ -76,6 +78,7 @@ test('unsupported API and permission denial leave typing available', () => {
 
     const { state, sessions, input, events } = composer();
     state.toggle();
+    state.acceptDisclosure();
     sessions[0].onerror({ error: 'not-allowed' });
     assert.equal(state.status, 'permission');
     assert.equal(state.listening, false);
@@ -87,8 +90,22 @@ test('a phrase exceeding the existing message limit preserves the full draft', (
     const { state, sessions, input, events } = composer();
     input.maxLength = 6;
     state.toggle();
+    state.acceptDisclosure();
     sessions[0].onresult({ results: [phrase('too long', true)] });
     assert.equal(state.status, 'limit');
     assert.equal(input.value, 'Draft');
     assert.deepEqual(events, []);
+});
+
+test('privacy notice does not start a microphone until confirmed, invalid locales fall back', () => {
+    const { state, sessions } = composer('SpeechRecognition', 'invalid');
+    state.toggle();
+    assert.equal(state.disclosing, true);
+    assert.equal(sessions.length, 0);
+    state.cancel();
+    state.acceptDisclosure();
+    assert.equal(sessions.length, 0);
+    state.toggle();
+    state.acceptDisclosure();
+    assert.equal(sessions[0].lang, 'ar-YE');
 });

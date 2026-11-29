@@ -1,11 +1,13 @@
 // The native recognizer stays outside Alpine's reactive proxy.
-window.filamentAssistantDictation = function () {
+window.filamentAssistantDictation = function (language = 'ar-YE') {
     const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
     let active = null;
+    let disclosed = false;
 
     return {
         supported: typeof Recognition === 'function',
-        language: 'ar-YE',
+        language: ['ar-YE', 'ar-SA'].includes(language) ? language : 'ar-YE',
+        disclosing: false,
         listening: false,
         stopping: false,
         interim: '',
@@ -22,6 +24,11 @@ window.filamentAssistantDictation = function () {
 
             const input = this.$el.closest('form').querySelector('textarea');
             if (!this.supported || !input || input.disabled || input.readOnly) return;
+
+            if (!disclosed) {
+                this.disclosing = !this.disclosing;
+                return;
+            }
 
             this.status = '';
             try {
@@ -79,6 +86,15 @@ window.filamentAssistantDictation = function () {
             }
         },
 
+        acceptDisclosure() {
+            if (!this.disclosing) return;
+            this.disclosing = false;
+            disclosed = true;
+            this.toggle();
+        },
+
+        dismissDisclosure() { this.disclosing = false; },
+
         reset() {
             active = null;
             this.listening = false;
@@ -88,6 +104,7 @@ window.filamentAssistantDictation = function () {
 
         cancel() {
             const previous = active;
+            this.dismissDisclosure();
             this.reset();
             this.status = '';
             if (previous) {

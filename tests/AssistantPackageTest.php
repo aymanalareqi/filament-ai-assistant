@@ -188,11 +188,12 @@ final class AssistantPackageTest extends TestCase
     public function test_browser_dictation_is_opt_in_and_preserves_the_typed_composer(): void
     {
         Livewire::test(AssistantChat::class)->assertDontSee('Start dictation')->assertSeeHtml('wire:model="message"');
-        config(['filament-ai-assistant.browser_dictation' => true]);
+        config(['filament-ai-assistant.browser_dictation' => true, 'filament-ai-assistant.browser_dictation_locale' => 'ar-SA']);
         Livewire::test(AssistantChat::class)
             ->assertSee('Start dictation')->assertSee('Stop dictation')
             ->assertSee('Your browser may send microphone audio to its speech provider.')
-            ->assertSeeHtml('value="ar-YE"')->assertSeeHtml('value="ar-SA"')
+            ->assertSee('ar-SA', false)->assertDontSee('Dictation language')
+            ->assertSeeInOrder(['class="fia-input"', 'class="fia-mic"', 'class="fia-send"'], false)
             ->assertSeeHtml('x-on:livewire:navigating.document="cancel()"')
             ->assertSeeHtml('x-on:fia-stop-dictation.window="cancel()"')
             ->set('message', 'Typed draft')->assertSet('message', 'Typed draft')->assertSet('history', []);

@@ -416,22 +416,41 @@
             </div>
         </div>
 
-        <form class="fia-compose" x-on:submit.prevent="submitMessage()">
+        <form class="fia-compose" x-on:submit.prevent="submitMessage()"
             @if (config('filament-ai-assistant.browser_dictation'))
-                @include('filament-ai-assistant::dictation')
+                x-data="filamentAssistantDictation(@js(config('filament-ai-assistant.browser_dictation_locale', 'ar-YE')))"
+                x-on:fia-stop-dictation.window="cancel()" x-on:livewire:navigating.document="cancel()" x-on:pagehide.window="cancel()"
             @endif
+        >
             <div class="fia-input">
                 <label class="fia-sr-only" for="fia-message-{{ $this->getId() }}">{{ __('filament-ai-assistant::assistant.message') }}</label>
                 <textarea id="fia-message-{{ $this->getId() }}" x-ref="message" wire:model="message"
                     wire:loading.attr="readonly" wire:target="send, answerActionChoice, chooseAction" rows="2" maxlength="2000" dir="auto"
                     @disabled($recordChoice !== null)
                     placeholder="{{ __('filament-ai-assistant::assistant.'.($actionChoice ? 'choice.action_placeholder' : 'placeholder')) }}" @error('message') aria-invalid="true" aria-describedby="fia-error-{{ $this->getId() }}" @enderror></textarea>
+                @if (config('filament-ai-assistant.browser_dictation'))
+                    @include('filament-ai-assistant::dictation')
+                @endif
                 <button type="submit" class="fia-send" wire:loading.attr="disabled"
                     x-bind:disabled="sending || Boolean($wire.recordChoice)" @disabled($recordChoice !== null)
                     title="{{ __('filament-ai-assistant::assistant.send') }}" aria-label="{{ __('filament-ai-assistant::assistant.send') }}">
                     <x-filament::icon icon="heroicon-o-arrow-up" class="fia-icon" aria-hidden="true" />
                 </button>
             </div>
+            @if (config('filament-ai-assistant.browser_dictation'))
+                <div class="fia-dictation-disclosure" x-show="disclosing" x-cloak
+                    id="fia-dictation-note-{{ $this->getId() }}"
+                    x-on:keydown.escape.stop.prevent="dismissDisclosure(); $nextTick(() => $refs.dictationMic.focus())">
+                    <span>{{ __('filament-ai-assistant::assistant.dictation.notice') }}</span>
+                    <button type="button" x-ref="dictationContinue"
+                        x-on:click="acceptDisclosure(); $nextTick(() => $refs.dictationMic.focus())">
+                        {{ __('filament-ai-assistant::assistant.dictation.continue') }}
+                    </button>
+                </div>
+                <p class="fia-dictation-feedback" dir="auto" x-text="interim" x-show="interim" x-cloak></p>
+                <p class="fia-dictation-feedback" role="status" aria-live="polite"
+                    x-text="(@js(__('filament-ai-assistant::assistant.dictation')))[status] || ''"></p>
+            @endif
             @error('message')
                 <p id="fia-error-{{ $this->getId() }}" role="alert" class="fia-error">{{ $message }}</p>
             @enderror

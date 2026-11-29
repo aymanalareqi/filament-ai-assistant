@@ -163,6 +163,6 @@ Livewire’s signed component snapshot identifies an attachment review across re
 
 Set `'browser_dictation' => true` in `config/filament-ai-assistant.php` and run `php artisan filament:assets` after updating the package. The default is disabled.
 
-Open the chat, choose Arabic (Yemen, `ar-YE`) or Arabic (Saudi Arabia, `ar-SA`), and select **Start dictation**. The browser may request microphone permission and send audio to its speech provider. Browser, device and language support vary. This feature uses the browser’s built-in recognition service and requires no package API key. The package receives no audio.
+Set `browser_dictation_locale` to `ar-YE` (Arabic, Yemen; default) or `ar-SA` (Arabic, Saudi Arabia). Unsupported setting values use the default. Open the chat and select the microphone beside **Send**. The first use in an open composer shows a short privacy notice with **Continue** before a microphone session starts. The browser may request microphone permission and send audio to its speech provider. Browser, device and language support vary. This feature uses the browser’s built-in recognition service and requires no package API key. The package receives no audio.
 
 Interim speech appears separately. Final phrases are appended to the current editable message, including any changes made while listening. Select **Stop dictation** to finish the phrase. Review the text and press **Send** yourself. Typing remains available if recognition or the microphone is unavailable.
