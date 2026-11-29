@@ -423,15 +423,25 @@
             @endif
         >
             <div class="fia-input">
-                <div class="fia-message-field">
+                <div class="fia-message-field"
+                    @if (config('filament-ai-assistant.browser_dictation'))
+                        x-bind:class="{ 'fia-show-transcript': Boolean(interim) }"
+                        x-on:scroll.capture="if (interim && $event.target === $refs.message) $refs.transcript.scrollTop = $refs.message.scrollTop"
+                    @endif
+                >
                     <label class="fia-sr-only" for="fia-message-{{ $this->getId() }}">{{ __('filament-ai-assistant::assistant.message') }}</label>
                     <textarea id="fia-message-{{ $this->getId() }}" x-ref="message" wire:model="message"
                         wire:loading.attr="readonly" wire:target="send, answerActionChoice, chooseAction" rows="2" maxlength="2000" dir="auto"
                         @disabled($recordChoice !== null)
                         placeholder="{{ __('filament-ai-assistant::assistant.'.($actionChoice ? 'choice.action_placeholder' : 'placeholder')) }}" @error('message') aria-invalid="true" aria-describedby="fia-error-{{ $this->getId() }}" @enderror></textarea>
                     @if (config('filament-ai-assistant.browser_dictation'))
-                        <div class="fia-interim" dir="auto" x-show="listening && interim" x-cloak
-                            x-text="interim" x-effect="if (interim) $nextTick(() => { $el.scrollTop = $el.scrollHeight })"></div>
+                        <div class="fia-transcript-mirror" x-ref="transcript" dir="auto" aria-hidden="true"
+                            x-show="interim" x-cloak x-text="displayText($wire.message)"
+                            x-effect="if (interim) $nextTick(() => {
+                                const input = $refs.message;
+                                $el.scrollTop = document.activeElement === input && input.selectionStart < input.value.length
+                                    ? input.scrollTop : $el.scrollHeight;
+                            })"></div>
                     @endif
                 </div>
                 @if (config('filament-ai-assistant.browser_dictation'))

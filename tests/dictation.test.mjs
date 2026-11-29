@@ -189,3 +189,25 @@ test('sending during recognition uses only the latest typed and finalized value'
     assert.equal(state.interim, '');
     assert.deepEqual(events, ['input']);
 });
+
+test('promotion paints identical tentative speech once and preserves a genuinely repeated final', () => {
+    const { state, sessions, input, events } = composer();
+    input.value = '';
+    state.toggle();
+    state.acceptDisclosure();
+    const emit = (...results) => sessions[0].onresult({ results });
+    emit(phrase('مرحبا', false));
+    assert.equal(state.displayText(input.value), 'مرحبا');
+    assert.equal(input.value, '');
+    emit(phrase('مرحبا', true), phrase('مرحبا', false));
+    assert.equal(state.interim, '');
+    assert.equal(input.value, 'مرحبا');
+    // A stale revision at an already committed index cannot change the displayed text.
+    emit(phrase('مرحبا ب', false));
+    assert.equal(state.displayText(input.value), 'مرحبا');
+    emit(phrase('مرحبا', true), phrase('مرحبا بكم', false));
+    assert.equal(state.displayText(input.value), 'مرحبا مرحبا بكم');
+    emit(phrase('مرحبا', true), phrase('مرحبا', true));
+    assert.equal(input.value, 'مرحبا مرحبا');
+    assert.deepEqual(events, ['input', 'input']);
+});

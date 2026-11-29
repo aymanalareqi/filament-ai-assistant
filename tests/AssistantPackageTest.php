@@ -193,7 +193,7 @@ final class AssistantPackageTest extends TestCase
             ->assertSee('Start dictation')->assertSee('Stop dictation')
             ->assertSee('Your browser may send microphone audio to its speech provider.')
             ->assertSee('ar-SA', false)->assertDontSee('Dictation language')
-            ->assertSeeInOrder(['class="fia-input"', 'class="fia-message-field"', 'wire:model="message"', 'class="fia-interim"', 'x-text="interim"', 'class="fia-mic"', 'class="fia-send"'], false)
+            ->assertSeeInOrder(['class="fia-input"', 'class="fia-message-field"', 'wire:model="message"', 'class="fia-transcript-mirror"', 'x-text="displayText($wire.message)"', 'class="fia-mic"', 'class="fia-send"'], false)
             ->assertSeeHtml('x-on:livewire:navigating.document="cancel()"')
             ->assertSeeHtml('x-on:fia-stop-dictation.window="cancel()"')
             ->assertSeeHtml('x-on:pagehide.window="cancel()"')

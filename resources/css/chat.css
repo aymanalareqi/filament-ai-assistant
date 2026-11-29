@@ -415,17 +415,33 @@
     min-inline-size: 0;
     display: grid;
 }
-.fia-interim {
-    max-block-size: min(4.5rem, 20vh);
-    overflow: auto;
+.fia-message-field textarea, .fia-transcript-mirror {
+    grid-area: 1 / 1;
+    box-sizing: border-box;
+    inline-size: 100%;
+    margin: 0;
+    font-family: inherit;
+    line-height: inherit;
+    letter-spacing: inherit;
+    white-space: pre-wrap;
     overflow-wrap: anywhere;
-    padding-inline: .375rem;
-    color: var(--fia-muted);
     text-align: start;
 }
+.fia-transcript-mirror {
+    pointer-events: none;
+    user-select: none;
+    align-self: stretch;
+    color: var(--fia-heading);
+    overflow: hidden;
+}
+.fia-compose .fia-show-transcript textarea,
+.fia-compose .fia-show-transcript textarea::placeholder {
+    color: transparent;
+}
+.fia-compose .fia-show-transcript textarea { caret-color: var(--fia-heading); }
 
 .fia-input:focus-within { border-color: var(--fia-accent); }
-.fia-compose textarea {
+.fia-compose textarea, .fia-transcript-mirror {
     flex: 1;
     min-inline-size: 0;
     min-block-size: 2.25rem;
@@ -438,8 +454,8 @@
     background: transparent;
     color: var(--fia-heading);
     font-size: 1rem;
-    overflow: auto;
 }
+.fia-compose textarea { overflow: auto; }
 .fia-compose textarea::placeholder { color: var(--fia-muted); }
 .fia-send, .fia-mic { flex: none; inline-size: 2.25rem; block-size: 2.25rem; border-radius: .625rem; }
 .fia-mic {
@@ -489,7 +505,7 @@
 @media (max-height: 28rem) {
     .fia-widget { --fia-edge: .5rem; --fia-launcher-size: 2.75rem; --fia-popup-gap: .5rem; }
     .fia-header, .fia-thread, .fia-compose { padding: .5rem .75rem; }
-    .fia-compose textarea { max-block-size: 3rem; }
+    .fia-compose textarea, .fia-transcript-mirror { max-block-size: 3rem; }
     .fia-review-note { display: none; }
 }
 

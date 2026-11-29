@@ -13,6 +13,11 @@ window.filamentAssistantDictation = function (language = 'ar-YE') {
         interim: '',
         status: '',
 
+        displayText(message) {
+            const draft = message ?? '';
+            return draft + (draft && this.interim && !/\s$/.test(draft) ? ' ' : '') + this.interim;
+        },
+
         toggle() {
             if (active) {
                 if (!this.stopping) {
@@ -49,6 +54,7 @@ window.filamentAssistantDictation = function (language = 'ar-YE') {
                         return;
                     }
                     const pending = [];
+                    let lastPromoted = null;
                     for (let index = committed; index < results.length; index++) {
                         const result = results[index];
                         const text = result[0].transcript.trim();
@@ -58,6 +64,7 @@ window.filamentAssistantDictation = function (language = 'ar-YE') {
                         }
                         committed = index + 1;
                         if (!text) continue;
+                        lastPromoted = text;
                         const end = current.value.length;
                         const addition = (end && !/\s$/.test(current.value) ? ' ' : '') + text;
                         if (current.maxLength >= 0 && end + addition.length > current.maxLength) {
@@ -69,6 +76,9 @@ window.filamentAssistantDictation = function (language = 'ar-YE') {
                         current.setRangeText(addition, end, end, atEnd ? 'end' : 'preserve');
                         current.dispatchEvent(new Event('input', { bubbles: true }));
                     }
+                    // Some engines echo the promoted phrase in the same update. Hide only
+                    // that exact visual echo. A later result index can still finalize a repetition.
+                    if (lastPromoted !== null && pending[0] === lastPromoted) pending.shift();
                     this.interim = pending.join(' ');
                 };
                 session.onerror = ({ error }) => {
