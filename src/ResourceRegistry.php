@@ -98,10 +98,17 @@ final class ResourceRegistry
     {
         $resource = $this->resource($id);
         $query = $resource::getEloquentQuery();
-        if ($recordId !== null) {
-            $query->whereKey($recordId);
-        }
         $model = $query->getModel();
+        if ($recordId !== null) {
+            $key = $recordId;
+            if (in_array($model->getKeyType(), ['int', 'integer'], true)) {
+                $key = filter_var($recordId, FILTER_VALIDATE_INT);
+                if ($key === false || (string) $key !== $recordId) {
+                    $this->invalid(__('filament-ai-assistant::assistant.errors.record_missing'));
+                }
+            }
+            $query->whereKey($key);
+        }
         $plugin = FilamentAiAssistantPlugin::current();
         $labels = array_filter(
             [$resource::getRecordTitleAttribute(), ...$this->searchableLabels($model)],
@@ -110,7 +117,8 @@ final class ResourceRegistry
         );
 
         $records = $query->reorder()->lazyById(100, $model->getQualifiedKeyName(), $model->getKeyName())
-            ->filter(fn (Model $record): bool => $resource::canView($record))
+            ->filter(fn (Model $record): bool => ($recordId === null || (string) $record->getKey() === $recordId)
+                && $resource::canView($record))
             ->unique(fn (Model $record): string => (string) $record->getKey())
             ->skip(($page - 1) * $limit)
             ->take($limit + 1)

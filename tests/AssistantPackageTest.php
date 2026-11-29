@@ -60,6 +60,7 @@ use Laravel\Ai\Tools\Request as ToolRequest;
 use Livewire\Livewire;
 use Livewire\LivewireServiceProvider;
 use Orchestra\Testbench\TestCase;
+use PHPUnit\Framework\Attributes\DataProvider;
 use RyanChandler\BladeCaptureDirective\BladeCaptureDirectiveServiceProvider;
 
 final class AssistantPackageTest extends TestCase
@@ -187,6 +188,31 @@ final class AssistantPackageTest extends TestCase
         $this->assertFalse($second['has_more']);
         $this->assertNull($agent->recordChoice());
         $this->assertArrayHasKey('error', json_decode($tool->handle(new ToolRequest(['resource' => 'users'])), true));
+    }
+
+    #[DataProvider('nonExactIntegerRecordIds')]
+    public function test_a_targeted_list_rejects_non_exact_integer_record_ids(string $recordId): void
+    {
+        $entry = Entry::query()->create(['id' => 1, 'name' => 'Requested entry']);
+        $registry = app(ResourceRegistry::class);
+
+        $this->assertSame(['1'], array_column($registry->listRecords('entries', 1, 1, (string) $entry->id)['records'], 'id'));
+        $this->expectException(ValidationException::class);
+        $this->expectExceptionMessage(__('filament-ai-assistant::assistant.errors.record_missing'));
+
+        $registry->listRecords('entries', 1, 1, $recordId);
+    }
+
+    /** @return array<string, array{string}> */
+    public static function nonExactIntegerRecordIds(): array
+    {
+        return [
+            'trailing characters' => ['1x'],
+            'decimal' => ['1.0'],
+            'scientific notation' => ['1e0'],
+            'leading zero' => ['01'],
+            'out of range' => [(string) PHP_INT_MAX.'0'],
+        ];
     }
 
     public function test_daily_token_budget_warns_once_near_the_limit_and_blocks_new_chats_until_the_next_day(): void
