@@ -482,7 +482,7 @@ final class AssistantChat extends Component
     {
         $this->authorizeConversation();
         $this->showHistory = ! $this->showHistory;
-        $this->dispatch('filament-ai-assistant-response');
+        $this->dispatch('filament-ai-assistant-response', resetScroll: true);
     }
 
     public function loadMoreConversations(): void
@@ -511,7 +511,7 @@ final class AssistantChat extends Component
         abort_unless($this->loadConversationState($conversations, $id), 404);
         session()->put($this->activeConversationKey(), $id);
         $this->resetErrorBag();
-        $this->dispatch('filament-ai-assistant-response');
+        $this->dispatch('filament-ai-assistant-response', resetScroll: true);
     }
 
     public function deleteConversation(ConversationStore $conversations, string $id): void
@@ -538,7 +538,7 @@ final class AssistantChat extends Component
         $this->resetConversationState();
         $this->reset('conversationId', 'message', 'messageLimit', 'showHistory', 'conversationLimit');
         $this->resetErrorBag();
-        $this->dispatch('filament-ai-assistant-response');
+        $this->dispatch('filament-ai-assistant-response', resetScroll: true);
     }
 
     private function authorizeConversation(): void

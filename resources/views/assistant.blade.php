@@ -7,6 +7,24 @@
         recordContext: null,
         listContext: null,
         includeRecord: true,
+        followLatest: true,
+        lastScrollTop: 0,
+        scrollFrame: null,
+        scrollObserver: null,
+        init() {
+            this.syncPageContext();
+            this.$nextTick(() => {
+                const { thread, threadContent } = this.$refs;
+                if (!thread?.isConnected || !threadContent?.isConnected) return;
+                this.scrollObserver = new ResizeObserver(() => this.scheduleLatestScroll());
+                this.scrollObserver.observe(thread);
+                this.scrollObserver.observe(threadContent);
+            });
+        },
+        destroy() {
+            this.scrollObserver?.disconnect();
+            if (this.scrollFrame !== null) cancelAnimationFrame(this.scrollFrame);
+        },
         syncPageContext() {
             const list = document.querySelector('[data-fia-list-context]')?.dataset;
             this.listContext = list?.token ? { token: list.token, label: list.resourceLabel, component: list.component } : null;
@@ -27,7 +45,7 @@
             this.syncPageContext();
             this.open = true;
             this.$nextTick(() => {
-                this.scrollToLatest();
+                this.scheduleLatestScroll(true);
                 this.$refs.dialog.focus({ preventScroll: true });
             });
         },
@@ -35,16 +53,39 @@
             this.open = false;
             this.$refs.launcher.focus({ preventScroll: true });
         },
-        scrollToLatest() {
+        trackScroll() {
             const thread = this.$refs.thread;
-            if (thread) thread.scrollTop = thread.scrollHeight;
+            if (!this.open || !thread?.clientHeight) return;
+            const position = thread.scrollTop;
+            if (thread.scrollHeight - thread.clientHeight - position <= 24) {
+                this.followLatest = true;
+            } else if (position < this.lastScrollTop) {
+                this.followLatest = false;
+            }
+            this.lastScrollTop = position;
+        },
+        scheduleLatestScroll(force = false) {
+            if (force) this.followLatest = true;
+            if (!this.open || !this.followLatest || this.scrollFrame !== null) return;
+            this.scrollFrame = requestAnimationFrame(() => {
+                this.scrollFrame = null;
+                const thread = this.$refs.thread;
+                if (this.open && this.followLatest && thread?.clientHeight) {
+                    thread.scrollTop = thread.scrollHeight;
+                    this.lastScrollTop = thread.scrollTop;
+                }
+            });
         },
         async showOlderMessages() {
             const thread = this.$refs.thread;
             const height = thread.scrollHeight;
             const position = thread.scrollTop;
+            this.followLatest = false;
             await this.$wire.loadOlderMessages();
-            this.$nextTick(() => { thread.scrollTop = position + thread.scrollHeight - height; });
+            this.$nextTick(() => requestAnimationFrame(() => {
+                thread.scrollTop = position + thread.scrollHeight - height;
+                this.trackScroll();
+            }));
         },
         usePrompt(prompt) {
             this.$wire.$set('message', prompt, false);
@@ -67,18 +108,18 @@
             if (this.sending) return;
             this.$refs.progress.textContent = this.$refs.progress.dataset.initial;
             this.sending = true;
-            this.$nextTick(() => this.scrollToLatest());
+            this.scheduleLatestScroll(true);
             try {
                 await request();
             } finally {
                 this.sending = false;
+                this.scheduleLatestScroll();
             }
         },
     }"
-    x-init="syncPageContext()"
     x-on:livewire:navigated.document="syncPageContext()"
     x-on:keydown.escape.stop="if (open) closeChat()"
-    x-on:filament-ai-assistant-response.window="$nextTick(() => scrollToLatest())"
+    x-on:filament-ai-assistant-response="scheduleLatestScroll($event.detail.resetScroll === true)"
 >
     <section
         id="fia-chat-{{ $this->getId() }}"
@@ -182,7 +223,8 @@
             <span x-text="@js(__('filament-ai-assistant::assistant.actions.selected_rows')).replace(':count', selectedCount())"></span>
         </div>
 
-        <div class="fia-thread" x-ref="thread">
+        <div class="fia-thread" x-ref="thread" x-on:scroll.passive="trackScroll()">
+            <div class="fia-thread-content" x-ref="threadContent" wire:key="fia-thread-content">
             @if ($hasOlderMessages)
                 <button type="button" class="fia-record-toggle fia-history-more" x-on:click="showOlderMessages()"
                     x-bind:disabled="sending" wire:loading.attr="disabled">
@@ -208,7 +250,7 @@
                     @endforeach
                 </div>
             @else
-                <div class="fia-empty" wire:loading.remove wire:target="send">
+                <div class="fia-empty" x-show="!sending">
                     <div class="fia-welcome-mark" aria-hidden="true">
                         <x-filament::icon icon="heroicon-o-sparkles" class="fia-icon" />
                     </div>
@@ -342,6 +384,7 @@
                     x-ref="progress" data-initial="{{ __('filament-ai-assistant::assistant.working') }}">
                     {{ __('filament-ai-assistant::assistant.working') }}
                 </span>
+            </div>
             </div>
         </div>
 

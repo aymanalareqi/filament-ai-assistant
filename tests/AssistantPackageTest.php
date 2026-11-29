@@ -853,7 +853,8 @@ final class AssistantPackageTest extends TestCase
         AssistantAgent::fake(['The perfume catalog is ready.', 'Review your delivery cities.'])->preventStrayPrompts();
         $chat = Livewire::test(AssistantChat::class)
             ->set('message', 'Check perfumes')
-            ->call('send')->assertHasNoErrors();
+            ->call('send')->assertHasNoErrors()
+            ->assertDispatched('filament-ai-assistant-response', fn (string $event, array $params): bool => ! isset($params['resetScroll']));
         $first = $chat->get('conversationId');
 
         $chat->call('clearChat')->assertSet('conversationId', null)->assertSetStrict('history', [])
@@ -866,6 +867,7 @@ final class AssistantPackageTest extends TestCase
         Livewire::test(AssistantChat::class)->assertSet('conversationId', null)
             ->call('toggleHistory')->assertSee('Check perfumes')->assertSee('Review cities')
             ->call('openConversation', $first)->assertSet('conversationId', $first)
+            ->assertDispatched('filament-ai-assistant-response', resetScroll: true)
             ->assertSee('The perfume catalog is ready.')->assertDontSee('Review your delivery cities.');
         Livewire::test(AssistantChat::class)->assertSet('conversationId', $first);
     }

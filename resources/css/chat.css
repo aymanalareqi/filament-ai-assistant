@@ -247,12 +247,18 @@
     scrollbar-width: thin;
 }
 
+.fia-thread-content {
+    display: flex;
+    flex-direction: column;
+    min-block-size: 100%;
+}
+
 .fia-empty {
     display: grid;
     justify-items: center;
     align-content: center;
     gap: 1rem;
-    min-block-size: 100%;
+    flex: 1;
     padding-block: .625rem;
     text-align: center;
 }
