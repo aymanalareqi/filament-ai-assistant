@@ -14,10 +14,18 @@ use Illuminate\Support\Arr;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 
-/** @phpstan-type RelatedCount array{id: string, label: string, related_resource: string, relation: string, constraint: ?Closure} */
+/**
+ * @phpstan-import-type AggregateConstraints from RecordAggregates
+ *
+ * @phpstan-type RelatedCount array{id: string, label: string, related_resource: string, relation: string, constraint: ?Closure}
+ */
 final class RelatedRecordCounts
 {
-    public function __construct(private ResourceRegistry $resources, private NativeResourceActions $nativeActions) {}
+    public function __construct(
+        private ResourceRegistry $resources,
+        private NativeResourceActions $nativeActions,
+        private RecordAggregates $aggregates,
+    ) {}
 
     /** @return list<array{id: string, label: string, related_resource: string}> */
     public function describe(string $id): array
@@ -28,8 +36,11 @@ final class RelatedRecordCounts
         ));
     }
 
-    /** @return array<string, mixed> */
-    public function count(string $id, string $column, int $page, int $limit): array
+    /**
+     * @param  AggregateConstraints&array{record_id?: string}  $args
+     * @return array<string, mixed>
+     */
+    public function count(string $id, string $column, int $page, int $limit, array $args = []): array
     {
         $resource = $this->resources->resource($id);
         $definition = $this->definitions($resource)[$column] ?? null;
@@ -37,13 +48,20 @@ final class RelatedRecordCounts
             throw ValidationException::withMessages(['relationship' => __('filament-ai-assistant::assistant.aggregates.related_unavailable')]);
         }
 
-        $groups = $this->resources->listRecords($id, $page, $limit);
+        $recordId = $args['record_id'] ?? null;
+        $groups = $recordId === null
+            ? $this->resources->listRecords($id, $page, $limit)
+            : $this->resources->listRecords($id, 1, 1, $recordId);
         $rows = $groups['records'];
+        if ($recordId !== null && $rows === []) {
+            throw ValidationException::withMessages(['record_id' => __('filament-ai-assistant::assistant.errors.record_missing')]);
+        }
         $parents = $resource::getEloquentQuery()->whereKey(array_column($rows, 'id'))->get()->keyBy(
             fn (Model $record): string => (string) $record->getKey(),
         );
         $relatedResource = $this->resources->resource($definition['related_resource']);
         $visibleQuery = $relatedResource::getEloquentQuery();
+        $applied = $this->aggregates->applyCountConstraints($visibleQuery, $relatedResource, $args);
         $related = $visibleQuery->getModel();
         $key = $related->getQualifiedKeyName();
         $visibleKeys = (clone $visibleQuery)->reorder()->select($key)->toBase();
@@ -76,6 +94,7 @@ final class RelatedRecordCounts
             ...$groups,
             'records' => $counts,
             'count_label' => $definition['label'],
+            ...$applied,
         ];
     }
 

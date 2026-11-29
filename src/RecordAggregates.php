@@ -9,6 +9,7 @@ use Filament\Resources\Pages\ListRecords;
 use Filament\Resources\Resource;
 use Filament\Tables\Filters\SelectFilter;
 use Filament\Tables\Filters\TernaryFilter;
+use Filament\Tables\Table;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Validation\ValidationException;
@@ -17,7 +18,9 @@ use Illuminate\Validation\ValidationException;
  * @phpstan-import-type AggregateField from FilamentAiAssistantPlugin
  *
  * @phpstan-type Category array{label: string, options: array<array-key, string>, filter?: SelectFilter}
- * @phpstan-type AggregateInput array{operation: string, field?: string, group_by?: string, period?: string, from?: string, to?: string, filters?: list<array{field: string, values: list<string>}>}
+ * @phpstan-type Condition array{field: string, operator: string, value?: string}
+ * @phpstan-type AggregateConstraints array{period?: string, from?: string, to?: string, filters?: list<array{field: string, values: list<string>}>, conditions?: list<Condition>, condition_match?: 'all'|'any'}
+ * @phpstan-type AggregateInput AggregateConstraints&array{operation: string, field?: string, group_by?: string}
  */
 final class RecordAggregates
 {
@@ -25,14 +28,27 @@ final class RecordAggregates
 
     public const PERIODS = ['today', 'yesterday', 'this_month', 'this_year'];
 
+    private const COMPARISONS = ['eq' => '=', 'ne' => '<>', 'gt' => '>', 'gte' => '>=', 'lt' => '<', 'lte' => '<='];
+
+    private const TEXT_OPERATORS = ['contains', 'starts_with', 'ends_with'];
+
+    private const NULL_OPERATORS = ['is_null', 'is_not_null'];
+
     public function __construct(private ResourceRegistry $resources, private NativeResourceActions $nativeActions) {}
+
+    /** @return list<string> */
+    public static function conditionOperators(): array
+    {
+        return [...array_keys(self::COMPARISONS), ...self::TEXT_OPERATORS, ...self::NULL_OPERATORS];
+    }
 
     /** @return array<string, mixed> */
     public function describe(string $id): array
     {
         $resource = $this->resources->resource($id);
         $model = $resource::getEloquentQuery()->getModel();
-        $definition = $this->definition($resource);
+        $table = $this->table($resource);
+        $definition = $this->definition($resource, $table);
 
         return [
             'resource' => $resource::getPluralModelLabel(),
@@ -48,6 +64,7 @@ final class RecordAggregates
                 'label' => $category['label'],
                 'options' => (object) $category['options'],
             ], $definition['categories']),
+            'condition_fields' => (object) $this->conditionFields($resource, $model, $table),
         ];
     }
 
@@ -61,7 +78,9 @@ final class RecordAggregates
         $resource = $this->resources->resource($id);
         $query = $resource::getEloquentQuery();
         $model = $query->getModel();
-        $definition = $this->definition($resource, isset($args['group_by']) || filled($args['filters'] ?? []));
+        $needsCategories = isset($args['group_by']) || ($args['filters'] ?? []) !== [];
+        $table = $needsCategories || ($args['conditions'] ?? []) !== [] ? $this->table($resource) : null;
+        $definition = $this->definition($resource, $needsCategories ? $table : null);
         $operation = $args['operation'];
         $fieldName = $args['field'] ?? null;
         $group = $args['group_by'] ?? null;
@@ -83,6 +102,7 @@ final class RecordAggregates
 
         $filters = $this->applyCategories($query, $definition['categories'], $args['filters'] ?? []);
         $dates = $this->applyDates($query, $resource, $args);
+        $conditions = $this->applyConditions($query, $resource, $args, $table);
         $category = $group === null ? null : $definition['categories'][$group];
         $nativeFilter = $category['filter'] ?? null;
         $result = $this->collectStatistics($query, $resource, $fieldName, $nativeFilter === null ? $group : null, $operation, $field['scale'] ?? 2);
@@ -102,20 +122,184 @@ final class RecordAggregates
             ...($field === null ? [] : ['field' => value($field['label']), 'unit' => $field['unit'] ?? null]),
             'filters' => $filters,
             'date_range' => $dates,
+            ...$conditions,
         ];
+    }
+
+    /**
+     * @param  class-string<resource>  $resource
+     * @param  AggregateConstraints  $args
+     * @return array<string, mixed>
+     */
+    public function applyCountConstraints(Builder $query, string $resource, array $args): array
+    {
+        $filters = $args['filters'] ?? [];
+        $table = $filters !== [] || ($args['conditions'] ?? []) !== [] ? $this->table($resource) : null;
+        $definition = $this->definition($resource, $filters === [] ? null : $table);
+
+        return [
+            'filters' => $this->applyCategories($query, $definition['categories'], $filters),
+            'date_range' => $this->applyDates($query, $resource, $args),
+            ...$this->applyConditions($query, $resource, $args, $table),
+        ];
+    }
+
+    /** @param class-string<resource> $resource */
+    private function table(string $resource): ?Table
+    {
+        $page = $this->nativeActions->page($resource, 'table', null);
+
+        return $page instanceof ListRecords ? $page->getTable() : null;
+    }
+
+    /**
+     * @param  class-string<resource>  $resource
+     * @return array<string, array{label: string, type: string, operators: list<string>}>
+     */
+    private function conditionFields(string $resource, Model $model, ?Table $table): array
+    {
+        if ($table === null) {
+            return [];
+        }
+
+        $plugin = FilamentAiAssistantPlugin::current();
+        $visible = $table->getVisibleColumns();
+        $casts = $model->getCasts();
+        $visibleAttributes = $model->getVisible();
+        $translated = method_exists($model, 'getTranslatableAttributes') ? $model->getTranslatableAttributes() : [];
+        $excluded = [...$model->getHidden(), ...$translated];
+        $fields = [];
+
+        foreach ($model->getConnection()->getSchemaBuilder()->getColumns($model->getTable()) as $column) {
+            $name = $column['name'];
+            if (! isset($visible[$name]) || ! preg_match('/^[a-zA-Z_][a-zA-Z0-9_]*$/D', $name)
+                || ! $plugin->allowsField($resource, $name) || in_array($name, $excluded, true)
+                || ($visibleAttributes !== [] && ! in_array($name, $visibleAttributes, true))) {
+                continue;
+            }
+
+            $cast = explode(':', $casts[$name] ?? '')[0];
+            if (in_array($cast, ['encrypted', 'hashed', 'array', 'json', 'object', 'collection'], true)) {
+                continue;
+            }
+
+            $type = $this->conditionType($column['type_name'], $cast);
+            if ($type === null) {
+                continue;
+            }
+            $operators = match ($type) {
+                'number', 'date' => array_keys(self::COMPARISONS),
+                'boolean' => ['eq', 'ne'],
+                'text' => ['eq', 'ne', ...self::TEXT_OPERATORS],
+            };
+
+            $fields[$name] = [
+                'label' => strip_tags((string) $visible[$name]->getLabel()),
+                'type' => $type,
+                'operators' => [...$operators, ...self::NULL_OPERATORS],
+            ];
+        }
+
+        return $fields;
+    }
+
+    private function conditionType(string $columnType, string $cast): ?string
+    {
+        $columnType = strtolower($columnType);
+
+        return match (true) {
+            in_array($cast, ['bool', 'boolean'], true), in_array($columnType, ['bool', 'boolean', 'bit'], true) => 'boolean',
+            in_array($columnType, ['tinyint', 'smallint', 'mediumint', 'int', 'integer', 'bigint', 'int2', 'int4', 'int8', 'decimal', 'numeric', 'real', 'float', 'float4', 'float8', 'double', 'double precision', 'money', 'smallmoney'], true) => 'number',
+            in_array($columnType, ['date', 'datetime', 'datetime2', 'smalldatetime', 'datetimeoffset', 'timestamp', 'timestamptz'], true) => 'date',
+            in_array($columnType, ['char', 'nchar', 'bpchar', 'varchar', 'nvarchar', 'character varying', 'text', 'tinytext', 'mediumtext', 'longtext', 'ntext', 'citext', 'enum'], true) => 'text',
+            default => null,
+        };
+    }
+
+    /**
+     * @param  class-string<resource>  $resource
+     * @param  AggregateConstraints  $args
+     * @return array{conditions?: list<Condition>, condition_match?: 'all'|'any'}
+     */
+    private function applyConditions(Builder $query, string $resource, array $args, ?Table $table): array
+    {
+        $conditions = $args['conditions'] ?? [];
+        if ($conditions === []) {
+            return [];
+        }
+
+        $fields = $this->conditionFields($resource, $query->getModel(), $table);
+        $match = $args['condition_match'] ?? 'all';
+        $applied = [];
+
+        foreach ($conditions as $condition) {
+            ['field' => $field, 'operator' => $operator] = $condition;
+            $definition = $fields[$field] ?? null;
+            if ($definition === null || ! in_array($operator, $definition['operators'], true)) {
+                $this->invalid('condition');
+            }
+
+            $value = $condition['value'] ?? null;
+            $isNullCheck = in_array($operator, self::NULL_OPERATORS, true);
+            if ($isNullCheck ? $value !== null : ! $this->validConditionValue($definition['type'], $value)) {
+                $this->invalid('condition');
+            }
+
+            $applied[] = [...$condition, 'field' => $definition['label']];
+        }
+
+        $query->where(function (Builder $group) use ($conditions, $fields, $match): void {
+            foreach ($conditions as $condition) {
+                ['field' => $field, 'operator' => $operator] = $condition;
+                $this->applyCondition($group, $group->qualifyColumn($field), $fields[$field]['type'], $operator, $condition['value'] ?? null, $match === 'any' ? 'or' : 'and');
+            }
+        });
+
+        return ['conditions' => $applied, 'condition_match' => $match];
+    }
+
+    private function validConditionValue(string $type, ?string $value): bool
+    {
+        if ($value === null) {
+            return false;
+        }
+
+        return match ($type) {
+            'number' => preg_match('/^-?[0-9]{1,38}(?:\.[0-9]{1,30})?$/D', $value) === 1,
+            'boolean' => in_array($value, ['true', 'false', '1', '0'], true),
+            'date' => validator(['value' => $value], ['value' => 'date_format:Y-m-d'])->passes(),
+            'text' => $value !== '' && ! str_contains($value, "\0"),
+        };
+    }
+
+    private function applyCondition(Builder $query, string $column, string $type, string $operator, ?string $value, string $match): void
+    {
+        if (in_array($operator, self::NULL_OPERATORS, true)) {
+            $query->whereNull($column, $match, $operator === 'is_not_null');
+        } elseif ($type === 'date') {
+            $query->whereDate($column, self::COMPARISONS[$operator], $value, $match);
+        } elseif (in_array($operator, self::TEXT_OPERATORS, true)) {
+            $literal = strtr($value, ['!' => '!!', '%' => '!%', '_' => '!_', ...($query->getConnection()->getDriverName() === 'sqlsrv' ? ['[' => '!['] : [])]);
+            $pattern = ($operator === 'starts_with' ? '' : '%').$literal.($operator === 'ends_with' ? '' : '%');
+            $wrapped = $query->getQuery()->getGrammar()->wrap($column);
+            $query->whereRaw($wrapped." like ? escape '!'", [$pattern], $match);
+        } else {
+            $binding = $type === 'boolean' ? in_array($value, ['true', '1'], true) : $value;
+            $query->where($column, self::COMPARISONS[$operator], $binding, $match);
+        }
     }
 
     /**
      * @param  class-string<resource>  $resource
      * @return array{fields: array<string, AggregateField>, categories: array<string, Category>}
      */
-    private function definition(string $resource, bool $discoverCategories = true): array
+    private function definition(string $resource, ?Table $table): array
     {
         $plugin = FilamentAiAssistantPlugin::current();
         $definition = $plugin->getResourceAggregates($resource);
         $allowed = fn (string $name): bool => $plugin->allowsField($resource, $name);
 
-        $categories = $discoverCategories ? $this->discoverCategories($resource) : [];
+        $categories = $table === null ? [] : $this->discoverCategories($resource, $table);
 
         return [
             'fields' => array_filter($definition['fields'], $allowed, ARRAY_FILTER_USE_KEY),
@@ -130,16 +314,11 @@ final class RecordAggregates
      * @param  class-string<resource>  $resource
      * @return array<string, Category>
      */
-    private function discoverCategories(string $resource): array
+    private function discoverCategories(string $resource, Table $table): array
     {
-        $page = $this->nativeActions->page($resource, 'table', null);
-        if (! $page instanceof ListRecords) {
-            return [];
-        }
-
         $plugin = FilamentAiAssistantPlugin::current();
         $categories = [];
-        foreach ($page->getTable()->getFilters() as $name => $filter) {
+        foreach ($table->getFilters() as $name => $filter) {
             if (! in_array($filter::class, [SelectFilter::class, TernaryFilter::class], true)
                 || $filter->hasRelationship()
                 || ! $plugin->allowsField($resource, $name)
@@ -252,7 +431,7 @@ final class RecordAggregates
 
     /**
      * @param  class-string<resource>  $resource
-     * @param  AggregateInput  $args
+     * @param  array{period?: string, from?: string, to?: string}  $args
      * @return array{from: ?string, to: ?string, timezone: string}|null
      */
     private function applyDates(Builder $query, string $resource, array $args): ?array

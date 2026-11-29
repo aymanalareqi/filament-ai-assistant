@@ -94,10 +94,13 @@ final class ResourceRegistry
     }
 
     /** @return array{resource: string, label: string, records: list<array{id: string, label: string}>, page: int, page_size: int, next_page: ?int, has_more: bool} */
-    public function listRecords(string $id, int $page, int $limit): array
+    public function listRecords(string $id, int $page, int $limit, ?string $recordId = null): array
     {
         $resource = $this->resource($id);
         $query = $resource::getEloquentQuery();
+        if ($recordId !== null) {
+            $query->whereKey($recordId);
+        }
         $model = $query->getModel();
         $plugin = FilamentAiAssistantPlugin::current();
         $labels = array_filter(

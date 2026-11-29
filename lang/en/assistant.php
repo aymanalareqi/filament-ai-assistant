@@ -84,6 +84,7 @@ return [
         'field' => 'Choose an available numeric field for this calculation, or omit the field when counting records.',
         'group' => 'Grouping is available only for counts and supported categories.',
         'filter' => 'This filter or option is not available for these records.',
+        'condition' => 'This condition could not be applied. Use an available column with an operator and value that match its type.',
         'dates' => 'This date range is not valid or is unavailable for these records.',
         'related_unavailable' => 'That related count is unavailable for the resources you can view.',
         'other' => 'Other',

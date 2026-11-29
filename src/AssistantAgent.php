@@ -328,7 +328,7 @@ final class AssistantAgent implements Agent, Conversational, HasTools
         $resourceRule = $this->currentList === null ? 'required|string|max:150' : 'sometimes|required|string|max:150';
 
         return [
-            new AssistantTool('describe_aggregates', 'Find supported aggregate fields, categories, and related counts for a resource. For “how many products per brand”, inspect the parent (brands) here and use count_related_records with the related count ID. Omit resource when using the current list.',
+            new AssistantTool('describe_aggregates', 'Find supported aggregate fields, categories, condition fields with their operators, and related counts for a resource. For “how many products per brand”, inspect the parent (brands). For conditions on products, also inspect the related resource. Omit resource when using the current list.',
                 fn (JsonSchema $schema): array => ['resource' => $resourceSchema($schema)],
                 function (Request $request) use ($aggregates, $relatedCounts, $resourceRule): array {
                     $args = $request->validate(['resource' => $resourceRule]);
@@ -337,19 +337,23 @@ final class AssistantAgent implements Agent, Conversational, HasTools
                     return [...$aggregates->describe($id), 'related_counts' => $relatedCounts->describe($id)];
                 },
             ),
-            new AssistantTool('count_related_records', 'Count the related records for each accessible parent, including zero counts. Use for requests like «كم عدد المنتجات لكل علامة تجارية؟». Use the parent resource and a related count ID from describe_aggregates. No row selection is needed. Display each parent name with its count. Use next_page and the same limit when asked to continue.',
+            new AssistantTool('count_related_records', 'Count related records for each accessible parent, including zero counts. Use the parent and related count ID from describe_aggregates. To count a single named parent, get its ID via search_records. Describe the related resource and use its filters and conditions (for example, price gt 0). In follow-ups keep the same parent and any criteria the user did not change. Use next_page and the same limit to continue.',
                 fn (JsonSchema $schema): array => [
                     'resource' => $resourceSchema($schema)->description('Parent resource ID. Omit for the current list.'),
                     'relationship' => $schema->string()->description('Exact related count ID from describe_aggregates.')->required(),
+                    'record_id' => $schema->string()->description('Exact parent record ID when the user asks about only one parent.'),
                     'page' => $schema->integer(),
                     'limit' => $schema->integer(),
+                    ...$this->aggregateConstraintSchema($schema),
                 ],
                 function (Request $request) use ($relatedCounts, $resourceRule): array {
                     $args = $request->validate([
                         'resource' => $resourceRule,
                         'relationship' => 'required|string|max:100',
+                        'record_id' => 'sometimes|required|string|max:100',
                         'page' => 'sometimes|required|integer|min:1|max:'.ResourceRegistry::MAX_BROWSE_PAGE,
                         'limit' => 'sometimes|required|integer|min:1|max:15',
+                        ...$this->aggregateConstraintRules(),
                     ]);
                     $this->reportProgress('aggregating');
 
@@ -358,23 +362,18 @@ final class AssistantAgent implements Agent, Conversational, HasTools
                         $args['relationship'],
                         (int) ($args['page'] ?? 1),
                         (int) ($args['limit'] ?? 10),
+                        $args,
                     );
                 },
             ),
-            new AssistantTool('aggregate_records', 'Get a fresh, exact count or statistic from the database. Use for “how many”, total, average, minimum, maximum, or counts by category. Search results are limited and must never be used to count records. Use describe_aggregates before choosing a numeric field or category. Use count without a field. Leave scope unset for the whole accessible resource, even when rows are checked.',
+            new AssistantTool('aggregate_records', 'Get a fresh, exact count or statistic from the database. Use for “how many”, total, average, minimum, maximum, or counts by category. Never count search results. Use describe_aggregates before choosing a field, category, or condition. For a filtered count leave the top-level field unset and send the column in conditions or filters. Leave scope unset for the whole accessible resource, even when rows are checked.',
                 fn (JsonSchema $schema): array => [
                     'resource' => $resourceSchema($schema)->description('Resource ID from list_resources. Omit to aggregate the current resource list.'),
                     'operation' => $schema->string()->enum(RecordAggregates::OPERATIONS)->required(),
                     'field' => $schema->string()->description('Numeric field ID from describe_aggregates. Required except for count.'),
                     'group_by' => $schema->string()->description('Category field ID from describe_aggregates. A grouped count returns both the overall count and counts for the options, including Yes/No for boolean categories.'),
                     'scope' => $schema->string()->enum(['resource', 'selection'])->description('Use selection only when the user asks about the checked rows.'),
-                    'period' => $schema->string()->enum(RecordAggregates::PERIODS)->description('Relative period based on creation date in the application timezone.'),
-                    'from' => $schema->string()->description('Inclusive creation date (YYYY-MM-DD), without period.'),
-                    'to' => $schema->string()->description('Inclusive creation date (YYYY-MM-DD), without period.'),
-                    'filters' => $schema->array()->items($schema->object([
-                        'field' => $schema->string()->required(),
-                        'values' => $schema->array()->items($schema->string())->required(),
-                    ]))->description('Category IDs and option IDs from describe_aggregates. Values for a single field are combined with OR.'),
+                    ...$this->aggregateConstraintSchema($schema),
                 ],
                 function (Request $request) use ($aggregates, $resourceRule): array {
                     $args = $request->validate([
@@ -383,14 +382,7 @@ final class AssistantAgent implements Agent, Conversational, HasTools
                         'field' => 'sometimes|required|string|max:100',
                         'group_by' => 'sometimes|required|string|max:100',
                         'scope' => 'sometimes|required|in:resource,selection',
-                        'period' => 'sometimes|required|in:'.implode(',', RecordAggregates::PERIODS),
-                        'from' => 'sometimes|required|date_format:Y-m-d|prohibits:period',
-                        'to' => 'sometimes|required|date_format:Y-m-d|prohibits:period',
-                        'filters' => 'sometimes|array|list|max:8',
-                        'filters.*' => 'required|array:field,values',
-                        'filters.*.field' => 'required|string|max:100|distinct:strict',
-                        'filters.*.values' => 'required|array|list|max:16',
-                        'filters.*.values.*' => 'required|string|max:100',
+                        ...$this->aggregateConstraintRules(),
                     ]);
 
                     $id = $args['resource'] ?? $this->currentList['resource'];
@@ -406,6 +398,46 @@ final class AssistantAgent implements Agent, Conversational, HasTools
                     return $aggregates->summarize($id, $args, $ids);
                 },
             ),
+        ];
+    }
+
+    private function aggregateConstraintSchema(JsonSchema $schema): array
+    {
+        return [
+            'period' => $schema->string()->enum(RecordAggregates::PERIODS)->description('Relative period based on creation date in the application timezone.'),
+            'from' => $schema->string()->description('Inclusive creation date (YYYY-MM-DD), without period.'),
+            'to' => $schema->string()->description('Inclusive creation date (YYYY-MM-DD), without period.'),
+            'filters' => $schema->array()->items($schema->object([
+                'field' => $schema->string()->required(),
+                'values' => $schema->array()->items($schema->string())->required(),
+            ]))->description('Category IDs and option IDs from describe_aggregates on the records being counted. Values within one field are combined with OR.'),
+            'conditions' => $schema->array()->items($schema->object([
+                'field' => $schema->string()->description('Exact ID from condition_fields on the resource being counted.')->required(),
+                'operator' => $schema->string()->enum(RecordAggregates::conditionOperators())->description('Choose an operator listed for this field. gt means strictly greater than.')->required(),
+                'value' => $schema->string()->description('Literal value as a string, such as "0", "false", or "2026-11-29" (ISO date). Omit for is_null and is_not_null.'),
+            ]))->description('Column comparisons. A range uses two conditions on the same field. When combining conditions with category filters or a date period, the condition group must also match those filters.'),
+            'condition_match' => $schema->string()->enum(['all', 'any'])->description('Combine the conditions with AND (all, default) or OR (any).'),
+        ];
+    }
+
+    /** @return array<string, string> */
+    private function aggregateConstraintRules(): array
+    {
+        return [
+            'period' => 'sometimes|required|in:'.implode(',', RecordAggregates::PERIODS),
+            'from' => 'sometimes|required|date_format:Y-m-d|prohibits:period',
+            'to' => 'sometimes|required|date_format:Y-m-d|prohibits:period',
+            'filters' => 'sometimes|array|list|max:8',
+            'filters.*' => 'required|array:field,values',
+            'filters.*.field' => 'required|string|max:100|distinct:strict',
+            'filters.*.values' => 'required|array|list|max:16',
+            'filters.*.values.*' => 'required|string|max:100',
+            'conditions' => 'sometimes|array|list|max:12',
+            'conditions.*' => 'required|array:field,operator,value',
+            'conditions.*.field' => 'required|string|max:100',
+            'conditions.*.operator' => 'required|string|in:'.implode(',', RecordAggregates::conditionOperators()),
+            'conditions.*.value' => 'sometimes|required|string|max:255',
+            'condition_match' => 'sometimes|required|in:all,any',
         ];
     }
 
