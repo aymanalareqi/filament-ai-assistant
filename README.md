@@ -4,11 +4,10 @@ Filament AI Assistant adds a floating chat to a Filament 5 panel. Admins can fin
 
 ## Quick start
 
-From your Laravel application, with a local checkout of this package:
+Once the first stable release is available on Packagist, run these commands in your Laravel application's root directory.
 
 ```sh
-composer config repositories.filament-ai-assistant path /absolute/path/to/filament-ai-assistant
-composer require 'alareqi/filament-ai-assistant:@dev'
+composer require alareqi/filament-ai-assistant
 php artisan migrate
 php artisan filament:assets
 ```

@@ -10,21 +10,15 @@
 - A working Laravel `APP_KEY` for encrypted conversation data and page context, and a Laravel cache store. Use a shared cache with atomic locks across workers when enforcing budgets or reviewing actions on multiple servers.
 - AI provider credentials and a model that supports tool calls through the Laravel AI SDK.
 
-## Install the package
+## Install from Packagist
 
-From your host application, use a Composer path repository if you have a checkout or are developing the package locally:
-
-```sh
-composer config repositories.filament-ai-assistant path /absolute/path/to/filament-ai-assistant
-composer require 'alareqi/filament-ai-assistant:@dev'
-```
-
-To install directly from the Git repository instead, use a VCS repository and reference the `main` branch. The deployment environment must be able to access the repository. Commit your application's `composer.lock` to keep deployments on the tested revision.
+Once the first stable release is available on Packagist, install it from your Laravel application's root directory.
 
 ```sh
-composer config repositories.filament-ai-assistant vcs https://github.com/aymanalareqi/filament-ai-assistant.git
-composer require 'alareqi/filament-ai-assistant:dev-main'
+composer require alareqi/filament-ai-assistant
 ```
+
+No custom Composer repository or development version constraint is needed. Commit your application's `composer.lock` to keep deployments on the tested version. For development builds, see [Install from source](#install-from-source).
 
 Run the package's auto-discovered migrations and publish its Filament assets. There is no separate migration publish step.
 
@@ -85,3 +79,23 @@ Alternatively, configure [a panel-specific authorizer](configuration.md#authoriz
 6. If you enabled native actions, the activity page, or budgets, exercise each in a non-production panel with a representative user and test data.
 
 If a step fails, see [Operations and troubleshooting](operations.md#troubleshooting).
+
+## Install from source
+
+Use one of these alternatives to test an unreleased change. Run the commands in your host application, then follow the same migration, asset, and panel setup steps above.
+
+For a local checkout, use a Composer path repository.
+
+```sh
+composer config repositories.filament-ai-assistant path /absolute/path/to/filament-ai-assistant
+composer require 'alareqi/filament-ai-assistant:@dev'
+```
+
+To test the Git repository's `main` branch instead, configure it as a Composer VCS repository.
+
+```sh
+composer config repositories.filament-ai-assistant vcs https://github.com/aymanalareqi/filament-ai-assistant.git
+composer require 'alareqi/filament-ai-assistant:dev-main'
+```
+
+When switching back to Packagist, remove the custom repository and replace the development constraint with a stable release.
