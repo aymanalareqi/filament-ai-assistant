@@ -44,6 +44,11 @@ final class ResourceRegistry
         return $resources;
     }
 
+    public function contains(string $resource): bool
+    {
+        return in_array($resource, $this->resources(), true);
+    }
+
     /** @return array<array{id: string, label: string, create: bool, edit: bool, native_actions: bool}> */
     public function catalog(): array
     {

@@ -132,6 +132,49 @@ final class AssistantPackageTest extends TestCase
         Filament::bootCurrentPanel();
     }
 
+    public function test_tool_denial_applies_to_chat_and_previously_exposed_handles(): void
+    {
+        $plugin = FilamentAiAssistantPlugin::current();
+        $tool = new \Alareqi\FilamentAiAssistant\AssistantTool('cutoff', 'Shipping cutoff', fn () => [], fn () => ['hour' => 12]);
+        $plugin->tool($tool, fn () => true)
+            ->tool(new \Alareqi\FilamentAiAssistant\AssistantTool('entry_info', 'Entry info', fn () => [], fn () => []), fn () => true, EntryResource::class)
+            ->withToolRestrictions(fn () => ['staff'], fn () => ['staff'], fn () => true);
+        AssistantAgent::fake(['Ready.'])->preventStrayPrompts();
+        Livewire::test(AssistantChat::class)->set('message', 'Which tools?')->call('send')->assertHasNoErrors();
+        AssistantAgent::assertPrompted(function (AgentPrompt $prompt): bool {
+            $tools = collect($prompt->agent->tools())->keyBy(fn ($tool) => $tool->name());
+            $this->assertFalse($tools->has('entry_info'));
+            $this->assertSame('{"hour":12}', $tools['cutoff']->handle(new ToolRequest));
+            $page = Livewire::test(\Alareqi\FilamentAiAssistant\ToolRestrictionPage::class);
+            $page->set('role', 'staff')->call('setDenied', 'cutoff', true)->assertHasNoErrors();
+            $this->assertFalse(collect($prompt->agent->tools())->contains(fn ($tool) => $tool->name() === 'cutoff'));
+            try {
+                $tools['cutoff']->handle(new ToolRequest);
+                $this->fail('A held tool must recheck role denials.');
+            } catch (\Symfony\Component\HttpKernel\Exception\HttpException $exception) {
+                $this->assertSame(403, $exception->getStatusCode());
+            }
+            Filament::setTenant(Entry::query()->create(['name' => 'tenant']));
+            $this->assertFalse(FilamentAiAssistantPlugin::current()->restrictsTool('cutoff'));
+            Filament::setTenant(null);
+
+            return true;
+        });
+    }
+
+    public function test_pending_draft_respects_revocation_and_denials_are_panel_local(): void
+    {
+        $plugin = FilamentAiAssistantPlugin::current()->withToolRestrictions(fn () => ['staff'], fn () => ['staff'], fn () => true);
+        $draft = app(DraftStore::class)->prepare('entries', 'create', null, [['field' => 'name', 'value' => 'Pending']]);
+        Livewire::test(\Alareqi\FilamentAiAssistant\ToolRestrictionPage::class)->set('role', 'staff')->call('setDenied', 'prepare_change', true);
+        Livewire::withQueryParams(['assistantDraft' => $draft['id']])->test(CreateEntry::class)->assertForbidden();
+        $this->assertDatabaseCount('entries', 0);
+        Filament::setCurrentPanel(Panel::make()->id('another')->plugin(FilamentAiAssistantPlugin::make()
+            ->withToolRestrictions(fn () => ['staff'], fn () => ['staff'], fn () => false)));
+        $this->assertFalse(FilamentAiAssistantPlugin::current()->restrictsTool('prepare_change'));
+        $this->assertFalse(\Alareqi\FilamentAiAssistant\ToolRestrictionPage::canAccess());
+    }
+
     public function test_it_discovers_read_and_write_capabilities_from_the_current_panel(): void
     {
         $catalog = collect(app(ResourceRegistry::class)->catalog())->keyBy('id');
@@ -1099,6 +1142,107 @@ final class AssistantPackageTest extends TestCase
         $chat->call('clearChat')->assertForbidden();
     }
 
+    private function confirmedDraftChat(?Entry $record = null)
+    {
+        FilamentAiAssistantPlugin::current()->confirmSavesFor(EntryResource::class, FixtureConfirmedSave::class);
+        AssistantAgent::fake([
+            new ToolCall('prepare', 'prepare_change', [
+                'resource' => 'entries', 'operation' => $record ? 'edit' : 'create',
+                'record_id' => $record ? (string) $record->id : null,
+                'changes' => [['field' => 'name', 'value' => 'Proposed']],
+            ]),
+            'Ready.',
+        ])->preventStrayPrompts();
+
+        return Livewire::test(AssistantChat::class)->set('message', 'Prepare the change')->call('send')->assertHasNoErrors();
+    }
+
+    public function test_confirmed_create_requires_a_click_and_retries_do_not_duplicate_it(): void
+    {
+        $chat = $this->confirmedDraftChat()->assertSee('Confirm and save');
+        $draft = $chat->get('draft');
+        $this->assertSame(['name' => 'Proposed'], $draft['confirmed_input']);
+        $this->assertDatabaseCount('entries', 0);
+        $chat->call('confirmSave', $draft['id'])->assertSee('Saved the confirmed input.');
+        $chat->call('confirmSave', $draft['id'])->assertHasNoErrors();
+        $this->assertDatabaseCount('entries', 1);
+        $this->assertDatabaseHas('entries', ['name' => 'Proposed']);
+    }
+
+    public function test_confirmed_save_rolls_back_a_rejected_host_write_and_can_be_retried(): void
+    {
+        $chat = $this->confirmedDraftChat();
+        $id = $chat->get('draft.id');
+        config(['assistant-test.reject-save' => true]);
+        $chat->call('confirmSave', $id)->assertHasErrors('message');
+        $this->assertDatabaseCount('entries', 0);
+        $this->assertDatabaseCount('filament_ai_assistant_confirmations', 0);
+        config(['assistant-test.reject-save' => false]);
+        $chat->call('confirmSave', $id)->assertSee('Saved the confirmed input.');
+        $this->assertDatabaseCount('entries', 1);
+    }
+
+    public function test_confirmed_save_rejects_replay_from_a_stale_session_copy(): void
+    {
+        $chat = $this->confirmedDraftChat();
+        $id = $chat->get('draft.id');
+        $key = 'filament-ai-assistant.drafts.'.$id;
+        $copy = session()->get($key);
+        $chat->call('confirmSave', $id)->assertHasNoErrors();
+        session()->put($key, $copy);
+        try {
+            app(DraftStore::class)->confirm($id);
+            $this->fail('Replay must be rejected.');
+        } catch (\Symfony\Component\HttpKernel\Exception\HttpException $exception) {
+            $this->assertSame(409, $exception->getStatusCode());
+        }
+        $this->assertDatabaseCount('entries', 1);
+    }
+
+    public function test_confirmed_edit_saves_the_preview_to_the_selected_record(): void
+    {
+        $record = Entry::query()->create(['name' => 'Original']);
+        $chat = $this->confirmedDraftChat($record);
+        $chat->call('confirmSave', $chat->get('draft.id'))->assertHasNoErrors();
+        $this->assertSame('Proposed', $record->fresh()->name);
+        $this->assertDatabaseCount('entries', 1);
+    }
+
+    public function test_confirmed_edit_rechecks_the_record_version(): void
+    {
+        $record = Entry::query()->create(['name' => 'Original']);
+        $chat = $this->confirmedDraftChat($record)->assertSee('Confirm and save');
+        $record->update(['name' => 'Concurrent edit']);
+        $chat->call('confirmSave', $chat->get('draft.id'))->assertStatus(409);
+        $this->assertSame('Concurrent edit', $record->fresh()->name);
+    }
+
+    public function test_confirmed_edit_rechecks_record_policy(): void
+    {
+        $record = Entry::query()->create(['name' => 'Original']);
+        $chat = $this->confirmedDraftChat($record);
+        Gate::before(fn ($user, $ability) => $ability === 'update' ? false : null);
+        $chat->call('confirmSave', $chat->get('draft.id'))->assertForbidden();
+        $this->assertSame('Original', $record->fresh()->name);
+    }
+
+    public function test_declined_integration_uses_the_native_form_and_rejects_chat_confirmation(): void
+    {
+        config(['assistant-test.native-only' => true]);
+        $chat = $this->confirmedDraftChat()->assertSee('Open review form')->assertDontSee('Confirm and save');
+        $chat->call('confirmSave', $chat->get('draft.id'))->assertStatus(409);
+        $this->assertDatabaseCount('entries', 0);
+    }
+
+    public function test_confirmed_save_revalidates_preview_before_persistence(): void
+    {
+        $chat = $this->confirmedDraftChat();
+        config(['assistant-test.normalized-name' => 'Changed']);
+        $chat->call('confirmSave', $chat->get('draft.id'))->assertStatus(409);
+        $this->assertDatabaseCount('entries', 0);
+        $this->assertDatabaseCount('filament_ai_assistant_confirmations', 0);
+    }
+
     public function test_a_create_draft_does_not_write_until_native_create_is_clicked(): void
     {
         $draft = app(DraftStore::class)->prepare('entries', 'create', null, [['field' => 'name', 'value' => 'News']]);
@@ -1716,5 +1860,22 @@ final class EditEntry extends EditRecord
     protected function getHeaderActions(): array
     {
         return [DeleteAction::make()];
+    }
+}
+
+final class FixtureConfirmedSave implements \Alareqi\FilamentAiAssistant\ConfirmedSaveIntegration
+{
+    public function preview(CreateRecord|EditRecord $page, array $patch): ?array
+    {
+        return config('assistant-test.native-only') ? null : ['name' => config('assistant-test.normalized-name', $patch['name'])];
+    }
+
+    public function save(CreateRecord|EditRecord $page, array $input): void
+    {
+        $record = $page instanceof EditRecord ? $page->getRecord() : new Entry;
+        $record->fill($input)->saveOrFail();
+        if (config('assistant-test.reject-save')) {
+            throw ValidationException::withMessages(['name' => 'Host rejected this change.']);
+        }
     }
 }

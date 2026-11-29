@@ -1,6 +1,12 @@
 <?php
 
 return [
+    'confirm_save' => 'تأكيد وحفظ',
+    'confirmed_save' => 'تم حفظ البيانات المؤكدة.',
+    'review_input' => 'راجع البيانات كاملة قبل التأكيد.',
+    'confirm_create' => 'إنشاء :resource',
+    'confirm_edit' => 'تعديل :resource رقم :id',
+
     'choice' => [
         'action_title' => 'اختر الإجراء',
         'action_prompt' => 'ما الإجراء الذي تقصده؟ اختر أحد الخيارات أو اكتب إجابتك.',

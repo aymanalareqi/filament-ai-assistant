@@ -225,6 +225,24 @@ final class AssistantChat extends Component
         $this->finishChoice(__('filament-ai-assistant::assistant.choice.cancelled_user'), __('filament-ai-assistant::assistant.choice.cancelled'));
     }
 
+    public function confirmSave(string $draftId, DraftStore $drafts): void
+    {
+        $this->authorizeConversation();
+        if ($this->draft === null) {
+            return;
+        }
+        abort_unless(isset($this->draft['confirmed_input']) && $this->draft['id'] === $draftId, 409);
+        try {
+            $drafts->confirm($draftId);
+        } catch (ValidationException $exception) {
+            $this->addError('message', $exception->getMessage());
+
+            return;
+        }
+        $this->draft = null;
+        $this->saveTurn(__('filament-ai-assistant::assistant.confirm_save'), __('filament-ai-assistant::assistant.confirmed_save'));
+    }
+
     public function chooseAction(ActionProposalStore $actions, string $choiceId, string $operation): void
     {
         $this->authorizeConversation();
@@ -411,6 +429,7 @@ final class AssistantChat extends Component
         $text = match (true) {
             $choice !== null => __('filament-ai-assistant::assistant.choice.prompt'),
             $actionChoice !== null => __('filament-ai-assistant::assistant.choice.action_prompt'),
+            isset($this->draft['confirmed_input']) => __('filament-ai-assistant::assistant.review_input'),
             $this->draft !== null => __('filament-ai-assistant::assistant.'.(($this->draft['kind'] ?? null) === 'action' ? 'actions.prepared' : 'prepared')),
             default => Str::limit($response->text, 4000),
         };

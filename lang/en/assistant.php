@@ -1,6 +1,12 @@
 <?php
 
 return [
+    'confirm_save' => 'Confirm and save',
+    'confirmed_save' => 'Saved the confirmed input.',
+    'review_input' => 'Review the full input below before confirming.',
+    'confirm_create' => 'Create :resource',
+    'confirm_edit' => 'Edit :resource #:id',
+
     'title' => 'AI Assistant',
     'subtitle' => 'Find records and draft changes',
     'open' => 'Open AI assistant',

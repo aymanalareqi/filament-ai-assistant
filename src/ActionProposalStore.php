@@ -83,6 +83,7 @@ final class ActionProposalStore
     public function prepare(string $slug, string $operation, ?string $recordId, ?array $selection = null): array
     {
         $resource = $this->resources->resource($slug);
+        abort_if(FilamentAiAssistantPlugin::current()->restrictsTool('prepare_action'), 403);
         $key = $this->native->canonical($operation);
         $surface = $this->native->surface($key);
         if (! str_contains($key, ':') || ! FilamentAiAssistantPlugin::current()->hasActionDiscovery($resource)) {
@@ -250,7 +251,7 @@ final class ActionProposalStore
         $plugin = FilamentAiAssistantPlugin::current();
         $proposal = session()->get('filament-ai-assistant.actions.'.$id);
         $resource = $page::getResource();
-        abort_unless($plugin?->canUse() && $plugin->allowsResource($resource) && $resource::canViewAny()
+        abort_unless($plugin?->canUse() && ! $plugin->restrictsTool('prepare_action') && $plugin->allowsResource($resource) && $resource::canViewAny()
             && $proposal !== null && $proposal['scope'] === $plugin->chatScope()
             && $proposal['resource'] === $resource, 403);
         $proposal['action'] ??= $this->native->canonical($proposal['operation'] ?? '');

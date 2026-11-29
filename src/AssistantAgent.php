@@ -130,7 +130,7 @@ final class AssistantAgent implements Agent, Conversational, HasTools
     {
         $actions = app(ActionProposalStore::class);
 
-        return [
+        $builtIns = [
             ...($this->currentRecord === null ? [] : [
                 new AssistantTool('current_record', 'Identify the exact authorized record chosen by the user or attached from the page for this message. Does not change anything.',
                     fn (JsonSchema $schema): array => [],
@@ -319,6 +319,8 @@ final class AssistantAgent implements Agent, Conversational, HasTools
                 },
             ),
         ];
+
+        return FilamentAiAssistantPlugin::current()?->availableTools($builtIns, $this->currentRecord['resource'] ?? $this->currentList['resource'] ?? null) ?? [];
     }
 
     /** @return list<AssistantTool> */

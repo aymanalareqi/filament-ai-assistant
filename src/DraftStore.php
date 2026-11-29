@@ -7,6 +7,7 @@ use Filament\Resources\Pages\CreateRecord;
 use Filament\Resources\Pages\EditRecord;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Arr;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
@@ -21,10 +22,11 @@ final class DraftStore
      */
     public function prepare(string $slug, string $operation, ?string $key, array $changes): array
     {
-        abort_unless(FilamentAiAssistantPlugin::current()?->canUse(), 403);
+        $plugin = FilamentAiAssistantPlugin::current();
+        abort_unless($plugin?->canUse() && ! $plugin->restrictsTool('prepare_change'), 403);
 
         $resource = $this->resources->resource($slug);
-        ['form' => $form, 'record' => $record] = $this->resources->form($resource, $operation, $key);
+        ['page' => $page, 'form' => $form, 'record' => $record] = $this->resources->form($resource, $operation, $key);
         $fields = $this->resources->fields($form);
         $patch = $preview = [];
 
@@ -67,6 +69,18 @@ final class DraftStore
             'patch' => $patch,
             'expires' => now()->addMinutes(30)->timestamp,
         ];
+        $integration = $plugin->confirmedSaveIntegration($resource);
+        $input = null;
+        if ($integration !== null && app($resource::getModel())->getConnection() === DB::connection()) {
+            try {
+                $input = $this->confirmationInput($page, $patch, app($integration));
+            } catch (ValidationException) {
+                // The native form lets the user complete missing or invalid inputs.
+            }
+            if ($input !== null) {
+                $drafts[$id]['confirmation'] = ['integration' => $integration, 'input' => $input, 'scope' => $plugin->chatScope()];
+            }
+        }
         session()->put('filament-ai-assistant.drafts', array_slice($drafts, -8, preserve_keys: true));
 
         return [
@@ -77,7 +91,65 @@ final class DraftStore
             ]),
             'label' => $resource::getModelLabel(),
             'fields' => $preview,
+            ...($input === null ? [] : ['confirmed_input' => $input, 'operation' => $operation, 'record_id' => $drafts[$id]['record']]),
         ];
+    }
+
+    private function confirmationInput(CreateRecord|EditRecord $page, array $patch, ConfirmedSaveIntegration $integration): ?array
+    {
+        $form = $page->getSchema('form');
+        $fields = $this->resources->fields($form);
+        foreach ($patch as $path => $value) {
+            if (! isset($fields[$path])) {
+                return null;
+            }
+            $fields[$path]->state($value);
+        }
+        $form->validate();
+        $input = $integration->preview($page, $patch);
+        if ($input === null || array_diff_key($patch, $input) || array_diff_key($input, $this->resources->fields($form))) {
+            return null;
+        }
+        foreach ($input as $value) {
+            if ($value !== null && ! is_scalar($value)) {
+                return null;
+            }
+        }
+
+        return $input;
+    }
+
+    public function confirm(string $id): void
+    {
+        $draft = session()->get('filament-ai-assistant.drafts.'.$id);
+        $confirmation = $draft['confirmation'] ?? null;
+        $plugin = FilamentAiAssistantPlugin::current();
+        abort_unless($confirmation && $plugin?->canUse() && ! $plugin->restrictsTool('prepare_change')
+            && $plugin->chatScope() === $confirmation['scope'], 403);
+        $resource = $draft['resource'];
+        abort_unless($this->resources->contains($resource)
+            && $plugin->confirmedSaveIntegration($resource) === $confirmation['integration'], 403);
+        abort_unless($draft['expires'] > now()->timestamp, 410);
+        abort_unless(app($resource::getModel())->getConnection() === DB::connection(), 409);
+
+        DB::transaction(function () use ($id, $resource, $draft, $confirmation): void {
+            $claims = DB::table('filament_ai_assistant_confirmations');
+            (clone $claims)->where('expires', '<=', now()->timestamp)->delete();
+            abort_unless($claims->insertOrIgnore(['id' => $id, 'expires' => $draft['expires']]), 409);
+            abort_unless($draft['expires'] > now()->timestamp, 410);
+            if ($draft['record'] !== null) {
+                $record = $resource::getEloquentQuery()->whereKey($draft['record'])->lockForUpdate()->first();
+                abort_unless($record && $resource::canEdit($record), 403);
+                abort_unless($this->fingerprint($record) === $draft['version'], 409);
+            }
+            ['page' => $page] = $this->resources->form($resource, $draft['operation'], $draft['record']);
+            $this->authorize($page, $draft);
+            $integration = app($confirmation['integration']);
+            $input = $this->confirmationInput($page, $draft['patch'], $integration);
+            abort_unless($input !== null && $input === $confirmation['input'], 409);
+            $integration->save($page, $input);
+        });
+        session()->forget('filament-ai-assistant.drafts.'.$id);
     }
 
     public function isPending(string $id): bool
@@ -92,6 +164,7 @@ final class DraftStore
         }
 
         $draft = session()->get('filament-ai-assistant.drafts.'.$id);
+        abort_if(isset($draft['confirmation']), 409);
         $this->authorize($page, $draft);
         abort_unless($draft['expires'] > now()->timestamp, 410, __('filament-ai-assistant::assistant.errors.expired'));
         $this->verifyVersion($page, $draft);
@@ -189,7 +262,7 @@ final class DraftStore
         $resource = $page::getResource();
         $plugin = FilamentAiAssistantPlugin::current();
 
-        abort_unless($draft !== null && $plugin?->canUse()
+        abort_unless($draft !== null && $plugin?->canUse() && ! $plugin->restrictsTool('prepare_change')
             && $plugin->allowsResource($resource)
             && $draft['actor'] === $this->actor()
             && $draft['panel'] === Filament::getCurrentPanel()->getId()

@@ -34,6 +34,113 @@ final class FilamentAiAssistantPlugin implements Plugin
     /** @var array{daily_budget: ?int, monthly_budget: ?int, warn_at_percentage: int}|null */
     private ?array $tokenBudget = null;
 
+    /** @var array<class-string<Resource>, class-string<ConfirmedSaveIntegration>> */
+    private array $confirmedSaves = [];
+
+    public function confirmSavesFor(string $resource, string $integration): self
+    {
+        if (! is_subclass_of($integration, ConfirmedSaveIntegration::class)) {
+            throw new \InvalidArgumentException('Expected a ConfirmedSaveIntegration class.');
+        }
+        $this->confirmedSaves[$resource] = $integration;
+
+        return $this;
+    }
+
+    public function confirmedSaveIntegration(string $resource): ?string
+    {
+        return $this->confirmedSaves[$resource] ?? null;
+    }
+
+    private array $tools = [];
+
+    private ?Closure $roleOptions = null;
+
+    private ?Closure $userRoles = null;
+
+    private ?Closure $manageTools = null;
+
+    public function tool(AssistantTool $tool, Closure $authorize, ?string $resource = null): self
+    {
+        $name = $tool->name();
+        if (! preg_match('/^[a-z][a-z0-9_]{0,63}$/D', $name) || isset($this->tools[$name]) || in_array($name, AssistantTool::BUILT_INS, true)) {
+            throw new \InvalidArgumentException("Invalid or duplicate assistant tool name [$name].");
+        }
+        $this->tools[$name] = compact('tool', 'authorize', 'resource');
+
+        return $this;
+    }
+
+    public function withToolRestrictions(Closure $roles, Closure $rolesForUser, Closure $authorize): self
+    {
+        $this->roleOptions = $roles;
+        $this->userRoles = $rolesForUser;
+        $this->manageTools = $authorize;
+
+        return $this;
+    }
+
+    public function toolNames(): array
+    {
+        return [...AssistantTool::BUILT_INS, ...array_keys($this->tools)];
+    }
+
+    public function roleOptions(): array
+    {
+        return ($this->roleOptions)();
+    }
+
+    public function canManageTools(): bool
+    {
+        $panel = Filament::getCurrentPanel();
+        $user = $panel?->auth()->user();
+
+        return $user && $this->manageTools && ($this->manageTools)($user, $panel);
+    }
+
+    public function restrictsTool(string $name): bool
+    {
+        if ($this->userRoles === null) {
+            return false;
+        }
+
+        $panel = Filament::getCurrentPanel();
+        $roles = ($this->userRoles)($panel->auth()->user(), $panel);
+
+        return ToolRestrictionPage::restrictions()->where('tool', $name)->whereIn('role', $roles)->exists();
+    }
+
+    public function availableTools(array $builtIns, ?string $pageResource): array
+    {
+        if (! $this->canUse()) {
+            return [];
+        }
+        $scope = $this->chatScope();
+        $tools = [];
+        foreach ([...$builtIns, ...array_column($this->tools, 'tool')] as $tool) {
+            $name = $tool->name();
+            $guard = function () use ($scope, $name, $pageResource): bool {
+                if (self::current() !== $this || ! $this->canUse() || $this->chatScope() !== $scope || $this->restrictsTool($name)) {
+                    return false;
+                }
+                $definition = $this->tools[$name] ?? null;
+                if ($definition === null) {
+                    return true;
+                }
+                $resource = $definition['resource'];
+                $panel = Filament::getCurrentPanel();
+
+                return ($resource === null || (app(ResourceRegistry::class)->contains($resource) && $resource::getSlug($panel) === $pageResource))
+                    && ($definition['authorize'])($panel->auth()->user(), $panel);
+            };
+            if ($guard()) {
+                $tools[] = $tool->guardedBy($guard);
+            }
+        }
+
+        return $tools;
+    }
+
     private ?Closure $authorizer = null;
 
     private ?Closure $activityAuthorizer = null;
@@ -79,6 +186,10 @@ final class FilamentAiAssistantPlugin implements Plugin
 
     public function register(Panel $panel): void
     {
+        if ($this->manageTools !== null) {
+            $panel->pages([ToolRestrictionPage::class]);
+        }
+
         if ($this->recordsActivity()) {
             $panel->pages([AssistantActivityPage::class]);
         }
