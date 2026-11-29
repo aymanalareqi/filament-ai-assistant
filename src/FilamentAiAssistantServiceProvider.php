@@ -31,6 +31,9 @@ final class FilamentAiAssistantServiceProvider extends ServiceProvider
 
     public function boot(): void
     {
+        $this->callAfterResolving(\Illuminate\Console\Scheduling\Schedule::class, function ($schedule): void {
+            $schedule->call(fn () => app(DraftAttachments::class)->prune())->hourly()->name('assistant:prune-draft-attachments');
+        });
         $this->loadViewsFrom(__DIR__.'/../resources/views', 'filament-ai-assistant');
         $this->loadTranslationsFrom(__DIR__.'/../lang', 'filament-ai-assistant');
         $this->loadMigrationsFrom(__DIR__.'/../database/migrations');
@@ -59,6 +62,18 @@ final class FilamentAiAssistantServiceProvider extends ServiceProvider
         });
 
         // The native resource page has mounted and authorized the record before rendering its form.
+        Livewire::listen('hydrate', static function (Component $component, array $memo): void {
+            if (isset($memo['assistantAttachmentDraft'])) {
+                \Livewire\store($component)->set('assistantAttachmentDraft', $memo['assistantAttachmentDraft']);
+            }
+        });
+        Livewire::listen('dehydrate', static function (Component $component, $context): void {
+            $draft = \Livewire\store($component)->get('assistantAttachmentDraft');
+            if ($draft !== null) {
+                $context->addMemo('assistantAttachmentDraft', $draft);
+            }
+        });
+
         Livewire::listen('render', static function (Component $component): void {
             if (($component instanceof EditRecord || $component instanceof ViewRecord)
                 && request()->isMethod('GET') && request()->routeIs($component::getRouteName())) {

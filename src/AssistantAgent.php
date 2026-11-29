@@ -227,7 +227,7 @@ final class AssistantAgent implements Agent, Conversational, HasTools
                     return ['fields' => $this->resources->describe($context['form'])];
                 },
             ),
-            new AssistantTool('prepare_change', 'Prepare a draft for admin review. Does not save any record. Send selected field values as strings or null. Use true or false as strings for toggles.',
+            new AssistantTool('prepare_change', 'Prepare a draft for admin review. Does not save any record. For an upload-only request send an empty changes list so the user can choose files and destinations. Send selected field values as strings or null. Use true or false as strings for toggles.',
                 fn (JsonSchema $schema): array => [
                     ...$this->targetSchema($schema),
                     'changes' => $schema->array()->items($schema->object([
@@ -242,7 +242,7 @@ final class AssistantAgent implements Agent, Conversational, HasTools
 
                     $args = $request->validate([
                         ...$this->targetRules(),
-                        'changes' => 'required|array|list|min:1|max:20',
+                        'changes' => 'present|array|list|max:20',
                         'changes.*' => 'required|array:field,value',
                         'changes.*.field' => 'required|string|max:100|distinct:strict',
                         'changes.*.value' => 'present|nullable|string|max:6000',

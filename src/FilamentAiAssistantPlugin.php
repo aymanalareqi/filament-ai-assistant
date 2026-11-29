@@ -186,6 +186,13 @@ final class FilamentAiAssistantPlugin implements Plugin
 
     public function register(Panel $panel): void
     {
+        $panel->authenticatedTenantRoutes(static function (): void {
+            \Illuminate\Support\Facades\Route::post('assistant-drafts/{draft}/attachments', DraftAttachmentController::class)
+                ->whereUuid('draft')->middleware('throttle:20,1')->block()->name('assistant-attachments');
+            \Illuminate\Support\Facades\Route::post('assistant-drafts/{draft}/discard-attachments', [DraftAttachmentController::class, 'discard'])
+                ->whereUuid('draft')->middleware('throttle:20,1')->block()->name('assistant-discard-attachments');
+        });
+
         if ($this->manageTools !== null) {
             $panel->pages([ToolRestrictionPage::class]);
         }

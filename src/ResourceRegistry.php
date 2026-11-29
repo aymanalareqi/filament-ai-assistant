@@ -270,7 +270,7 @@ final class ResourceRegistry
             $path = Str::after($field->getStatePath(), 'data.');
 
             if (! preg_match('/^[a-z][a-z0-9_]*(?:\.[a-zA-Z][a-zA-Z0-9_-]*)?$/D', $path)
-                || preg_match('/password|secret|token|credential|private|otp|phone|email|balance|^roles?$|permission|configuration|metadata|payload|(?:^|_)key(?:_|$)/i', $path)
+                || self::isSensitiveField($path)
                 || ! $plugin->allowsField($resource, $path)
                 || $field->isHidden() || $field->isDisabled() || ! $field->isDehydrated()
                 || (method_exists($field, 'isReadOnly') && $field->isReadOnly())
@@ -287,6 +287,11 @@ final class ResourceRegistry
         }
 
         return $fields;
+    }
+
+    public static function isSensitiveField(string $path): bool
+    {
+        return (bool) preg_match('/password|secret|token|credential|private|otp|phone|email|balance|^roles?$|permission|configuration|metadata|payload|(?:^|_)key(?:_|$)/i', $path);
     }
 
     /** @return array<int, array<string, mixed>> */

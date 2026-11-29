@@ -117,3 +117,44 @@ final class DeliveryZoneChatSave implements ConfirmedSaveIntegration
 The package fills a freshly mounted native form with the proposed patch and validates it. The integration's side-effect-free `preview()` returns the **complete**, validated input to the shared workflow, using permitted field paths and scalar or null values. Every proposed field must be represented. Its exact values appear in chat, including any normalization. Return null for unsupported operations, hidden inputs, uploads, relationships, or logic unique to the native page. Missing required form input or a validation exception during preparation also keeps the native review form. Use `save()` for the same host authorization, mutation hooks, events and persistence as the native workflow. Failure must throw. External side effects must be deferred until after commit.
 
 Only the human-facing button invokes confirmation. The server resolves the stored draft and rechecks its original user, panel, tenant, resource, operation, record, role restrictions and current policy. It locks an edited row, checks its version and validates the input again. A changed preview or record requires a fresh draft. A unique confirmation claim and the host save commit together on the default database connection. Use native review for workflows spanning connections or external systems. Successful repeat requests cannot save twice. Confirmation expires after 30 minutes; expired claim rows are removed during subsequent confirmations.
+
+### Assign chat attachments to native upload fields
+
+Ask the assistant to prepare a create or edit draft, including an upload-only draft. Expand **Assign files to fields** in the draft card. Each writable destination has its own file picker, labelled with the field and its visibility. Check the filenames, sizes and selection order, then choose **Review selected files in the form**. Filament opens the native form with the selected files. The user can review or reorder an enabled gallery there before clicking the native save button.
+
+For example, an item form can declare:
+
+```php
+use Filament\Forms\Components\FileUpload;
+
+FileUpload::make('main_image')->image()->required()
+    ->disk('public')->directory('items/covers')->visibility('public');
+FileUpload::make('attached_images')->image()->multiple()->reorderable()->maxFiles(6)
+    ->disk('public')->directory('items/gallery')->visibility('public');
+FileUpload::make('search_reference_images')->image()->multiple()
+    ->disk('local')->directory('items/references')->visibility('private');
+FileUpload::make('documents')->multiple()->acceptedFileTypes(['application/pdf'])
+    ->disk('local')->directory('items/documents')->visibility('private');
+```
+
+Cast multiple-file attributes to arrays in the Eloquent model. Configure a private disk with a private root and `'visibility' => 'private'` for private destinations. Filament 5.12 explicitly sets public visibility for public fields and inherits the disk’s default on private writes. Configure Livewire’s temporary upload disk outside public web roots and public storage links, and run Laravel’s scheduler. There is no new migration. The package checks the assistant gate, prepare-change restriction, resource and record policy, field filter, and original panel, guard, actor and tenant scope. The multipart endpoint uses the panel’s authenticated tenant route group. Configure the panel with session and CSRF middleware as for other authenticated forms.
+
+The server stages at most ten files per submission, up to 12 MiB each, subject to PHP, web server, Livewire and native field limits. Exceptionally long filenames may exceed the temporary filesystem component limit. Filament validates the field's MIME, size and count rules both at handoff and on the native form. New gallery files follow existing paths in submitted order. Occupied single-file destinations must be changed directly on the native form. Uploaded bytes, filenames, storage paths and preview URLs never enter an assistant tool call. The chat shows local filename and size metadata; native previews use the field's usual visibility.
+
+Only top-level stock writable FileUpload fields with native storage and randomized naming are eligible. Custom components, preserved/custom filenames, browser image editing, configured crop/resize, hidden or disabled fields, and sensitive field names stay in the native uploader. A checked-out record that changed or a draft older than 30 minutes requires a fresh draft. Attaching files replaces the proposal with a new native-review draft, including on resources that support confirmed chat saves. Text-only proposals retain their existing workflow.
+
+**Discard attachment draft** on the review page invalidates the draft and deletes its staged uploads. Leaving the page simply abandons the review. The hourly scheduler removes expired, package-signed files from Livewire’s temporary directory. Final storage paths and unrelated temporary uploads are outside that cleanup.
+
+#### Private attachment destinations and native review
+
+For a private field on Laravel’s stock local disk, set the disk’s default file visibility to `private`, keep private file permissions owner-only (normally `0600`), and provision the disk root outside the public directory and public storage links. Use a destination directory without symlinks. The assistant checks the configured and resolved disk when listing destinations, staging uploads, opening the form and saving. Changing the destination disk or visibility invalidates a pending handoff.
+
+For a remote or custom disk, the application owner must independently verify private object access, default write permissions and serving policy. Then list that specific disk in the published assistant configuration. For example:
+
+```php
+'trusted_private_attachment_disks' => ['private_item_references'],
+```
+
+This list is empty by default. An explicit public disk name, public default visibility or non-private configured ACL disqualifies the disk. Standard local disks must pass the local checks even when listed. The package cannot inspect cloud bucket policies or external web server aliases. When a destination is ineligible, use the native uploader.
+
+Livewire’s signed component snapshot identifies an attachment review across requests. Native save requires the matching session review and unexpired owning draft, current authorization, and the original field assignment for each remaining staged upload. Removing or reordering files and adding ordinary files with the native uploader are supported. If a review expires or its session entry is evicted, open a fresh draft.

@@ -24,6 +24,11 @@ use Filament\Actions\DeleteBulkAction;
 use Filament\Facades\Filament;
 use Filament\FilamentServiceProvider;
 use Filament\Forms\Components\TextInput;
+use Filament\Forms\Components\FileUpload;
+use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\Storage;
+use Livewire\Features\SupportFileUploads\FileUploadConfiguration as TemporaryStorage;
+use Alareqi\FilamentAiAssistant\DraftAttachments;
 use Filament\Forms\FormsServiceProvider;
 use Filament\Infolists\InfolistsServiceProvider;
 use Filament\Notifications\NotificationsServiceProvider;
@@ -122,6 +127,11 @@ final class AssistantPackageTest extends TestCase
             $table->string('code')->nullable();
             $table->json('translations')->nullable();
             $table->string('secret_code')->nullable();
+            $table->string('main_image')->nullable();
+            $table->string('renamed_upload')->nullable();
+            $table->json('gallery')->nullable();
+            $table->json('documents')->nullable();
+            $table->json('search_reference_images')->nullable();
             $table->decimal('price', 10, 2)->nullable();
             $table->boolean('published')->default(false);
         });
@@ -1243,6 +1253,195 @@ final class AssistantPackageTest extends TestCase
         $this->assertDatabaseCount('filament_ai_assistant_confirmations', 0);
     }
 
+    private function uploadDraft(): array
+    {
+        config(['assistant-test.uploads' => true]);
+        Storage::fake('public');
+        Storage::fake('local', ['visibility' => 'private']);
+
+        return app(DraftStore::class)->prepare('entries', 'create', null, [['field' => 'name', 'value' => 'Item']]);
+    }
+
+    private function png(string $name): UploadedFile
+    {
+        return UploadedFile::fake()->createWithContent($name, base64_decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jIr8AAAAASUVORK5CYII='));
+    }
+
+    public function test_chat_uploads_handoff_to_the_native_form_and_store_in_destination_order(): void
+    {
+        $this->uploadDraft();
+        FilamentAiAssistantPlugin::current()->confirmSavesFor(EntryResource::class, FixtureConfirmedSave::class);
+        $chat = $this->confirmedDraftChat()->assertSee('Assign files to fields')->assertSee('Confirm and save');
+        $draft = $chat->get('draft');
+        $this->assertArrayNotHasKey('protected_upload', $draft['upload_fields']);
+        $this->assertArrayNotHasKey('renamed_upload', $draft['upload_fields']);
+        $url = Filament::getCurrentPanel()->route('assistant-attachments', ['draft' => $draft['id']]);
+        $response = $this->post($url, ['attachments' => [
+            'gallery' => [$this->png('second.png'), $this->png('first.png')],
+            'search_reference_images' => [$this->png('reference.png')],
+            'documents' => [UploadedFile::fake()->createWithContent('policy.txt', 'private content')],
+        ]])->assertSessionHasNoErrors()->assertRedirect();
+        parse_str(parse_url($response->headers->get('Location'), PHP_URL_QUERY), $params);
+        $this->assertNotSame($draft['id'], $params['assistantDraft']);
+        $this->assertFalse(app(DraftStore::class)->isPending($draft['id']));
+        $this->assertDatabaseCount('entries', 0);
+        $page = Livewire::withQueryParams($params)->test(CreateEntry::class);
+        $files = $page->get('data.gallery');
+        $this->assertSame(['second.png', 'first.png'], array_values(array_map(fn ($f) => $f->getClientOriginalName(), $files)));
+        $page->call('create')->assertHasNoFormErrors();
+        $entry = Entry::sole();
+        $this->assertCount(2, $entry->gallery);
+        Storage::disk('public')->assertExists($entry->gallery);
+        Storage::disk('local')->assertExists($entry->documents);
+        Storage::disk('public')->assertMissing($entry->documents);
+        Storage::disk('local')->assertExists($entry->search_reference_images);
+        Storage::disk('public')->assertMissing($entry->search_reference_images);
+        $this->assertSame('private', Storage::disk('local')->getVisibility($entry->search_reference_images[0]));
+        $this->assertSame('public', Storage::disk('public')->getVisibility($entry->gallery[0]));
+        $this->assertSame('private content', Storage::disk('local')->get($entry->documents[0]));
+        $this->travel(2)->hours();
+        app(DraftAttachments::class)->prune();
+        Storage::disk('public')->assertExists($entry->gallery);
+        Storage::disk('local')->assertExists($entry->documents);
+    }
+
+    private function mountAttachmentReview(array $uploads)
+    {
+        $draft = $this->uploadDraft();
+        $response = $this->post(Filament::getCurrentPanel()->route('assistant-attachments', ['draft' => $draft['id']]), ['attachments' => $uploads]);
+        $response->assertSessionHasNoErrors()->assertRedirect();
+        parse_str(parse_url($response->headers->get('Location'), PHP_URL_QUERY), $params);
+
+        return Livewire::withQueryParams($params)->test(CreateEntry::class);
+    }
+
+    public function test_private_attachment_destinations_recheck_disk_privacy(): void
+    {
+        $draft = $this->uploadDraft();
+        $url = Filament::getCurrentPanel()->route('assistant-attachments', ['draft' => $draft['id']]);
+        config(['filesystems.disks.local.visibility' => 'public']);
+        $current = app(DraftStore::class)->prepare('entries', 'create', null, []);
+        $this->assertArrayNotHasKey('documents', $current['upload_fields']);
+        $this->assertArrayHasKey('gallery', $current['upload_fields']);
+        $this->post($url, ['attachments' => ['documents' => [UploadedFile::fake()->createWithContent('policy.txt', 'policy')]]])->assertSessionHasErrors();
+    }
+
+    public function test_native_attachment_save_rechecks_private_disk(): void
+    {
+        $page = $this->mountAttachmentReview(['documents' => [UploadedFile::fake()->createWithContent('policy.txt', 'policy')]]);
+        config(['filesystems.disks.local.visibility' => 'public']);
+        $page->call('create')->assertForbidden();
+        $this->assertDatabaseCount('entries', 0);
+        $this->assertSame([], Storage::disk('local')->allFiles());
+    }
+
+    public static function attachmentRemovalCases(): array
+    {
+        return [[false], [true]];
+    }
+
+    #[DataProvider('attachmentRemovalCases')]
+    public function test_attachment_review_requires_its_session_entry_even_after_file_removal(bool $removeFile): void
+    {
+        $page = $this->mountAttachmentReview(['gallery' => [$this->png('cover.png')]]);
+        if ($removeFile) {
+            $page->set('data.gallery', []);
+        }
+        session()->forget('filament-ai-assistant.reviews');
+        session()->save();
+        $page->call('create')->assertStatus(410);
+        $this->assertDatabaseCount('entries', 0);
+        $this->assertSame([], Storage::disk('public')->allFiles());
+    }
+
+    public function test_native_gallery_reorder_preserves_the_authorized_attachment_membership(): void
+    {
+        $page = $this->mountAttachmentReview(['gallery' => [$this->png('one.png'), $this->png('two.png')]]);
+        $field = collect($page->instance()->getSchema('form')->getFlatFields())->first(fn ($field) => $field->getName() === 'gallery');
+        $keys = array_reverse(array_keys($page->get('data.gallery')));
+        $page->call('callSchemaComponentMethod', $field->getKey(), 'reorderUploadedFiles', [$keys]);
+        $this->assertSame($keys, array_keys($page->get('data.gallery')));
+        $page->call('create')->assertHasNoFormErrors();
+        $this->assertCount(2, Entry::sole()->gallery);
+    }
+
+    public function test_attachment_only_edit_preserves_existing_files_and_can_be_discarded(): void
+    {
+        $this->uploadDraft();
+        Storage::disk('public')->put('covers/original.png', 'original');
+        Storage::disk('public')->put('gallery/existing.png', 'existing');
+        $entry = Entry::create(['name' => 'Existing', 'main_image' => 'covers/original.png', 'gallery' => ['gallery/existing.png']]);
+        $draft = app(DraftStore::class)->prepare('entries', 'edit', (string) $entry->id, []);
+        $this->assertArrayNotHasKey('main_image', $draft['upload_fields']);
+        $url = $this->post(Filament::getCurrentPanel()->route('assistant-attachments', ['draft' => $draft['id']]), [
+            'attachments' => ['gallery' => [$this->png('addition.png')]],
+        ])->assertSessionHasNoErrors()->assertRedirect()->headers->get('Location');
+        parse_str(parse_url($url, PHP_URL_QUERY), $params);
+        $page = Livewire::withQueryParams($params)->test(EditEntry::class, ['record' => $entry->id]);
+        $this->assertSame('gallery/existing.png', array_values($page->get('data.gallery'))[0]);
+        $this->post(Filament::getCurrentPanel()->route('assistant-discard-attachments', ['draft' => $params['assistantDraft']]))->assertRedirect();
+        $this->assertSame([], TemporaryStorage::storage()->files(TemporaryStorage::directory()));
+        $page->call('save')->assertStatus(410);
+        $this->assertSame(['gallery/existing.png'], $entry->fresh()->gallery);
+        Storage::disk('public')->assertExists(['covers/original.png', 'gallery/existing.png']);
+    }
+
+    public function test_upload_rejects_stale_and_expired_drafts_before_creating_files(): void
+    {
+        $original = $this->uploadDraft();
+        $entry = Entry::create(['name' => 'Original']);
+        $draft = app(DraftStore::class)->prepare('entries', 'edit', (string) $entry->id, []);
+        $entry->update(['name' => 'Changed']);
+        $files = ['attachments' => ['main_image' => [$this->png('cover.png')]]];
+        $route = fn ($id) => Filament::getCurrentPanel()->route('assistant-attachments', ['draft' => $id]);
+        $this->post($route($draft['id']), $files)->assertStatus(409);
+        $this->travel(31)->minutes();
+        $this->post($route($original['id']), $files)->assertStatus(410);
+        $this->assertSame([], TemporaryStorage::storage()->files(TemporaryStorage::directory()));
+    }
+
+    public function test_invalid_upload_sets_leave_no_staging_files(): void
+    {
+        $draft = $this->uploadDraft();
+        $url = Filament::getCurrentPanel()->route('assistant-attachments', ['draft' => $draft['id']]);
+        foreach ([
+            ['main_image' => [UploadedFile::fake()->createWithContent('looks.png', 'plain text')]],
+            ['main_image' => [$this->png('one.png'), $this->png('two.png')]],
+            ['gallery' => [$this->png('a.png'), $this->png('b.png'), $this->png('c.png')]],
+            ['protected_upload' => [$this->png('one.png')]],
+        ] as $uploads) {
+            $this->post($url, ['attachments' => $uploads])->assertSessionHasErrors();
+            $this->assertSame([], TemporaryStorage::storage()->files(TemporaryStorage::directory()));
+        }
+    }
+
+    public function test_abandoned_upload_expiry_and_scope_checks(): void
+    {
+        $draft = $this->uploadDraft();
+        $url = Filament::getCurrentPanel()->route('assistant-attachments', ['draft' => $draft['id']]);
+        $files = ['attachments' => ['main_image' => [$this->png('abandoned.png')]]];
+        $actor = Filament::auth()->user();
+        $this->actingAs(FixtureUser::query()->create(['allowed' => true]));
+        $this->post($url, $files)->assertForbidden();
+        $this->actingAs($actor);
+        Filament::setTenant(Entry::query()->create(['name' => 'tenant']));
+        try {
+            app(DraftStore::class)->attach($draft['id'], $files['attachments']);
+            $this->fail('Tenant mismatch must be denied');
+        } catch (\Symfony\Component\HttpKernel\Exception\HttpException $e) {
+            $this->assertSame(403, $e->getStatusCode());
+        }
+        Filament::setTenant(null);
+        $this->post($url, $files)->assertRedirect();
+        $storage = TemporaryStorage::storage();
+        $this->assertCount(1, $storage->files(TemporaryStorage::directory()));
+        $other = TemporaryStorage::path('ordinary-livewire-upload.bin', false);
+        $storage->put($other, 'unrelated');
+        $this->travel(31)->minutes();
+        app(DraftAttachments::class)->prune();
+        $this->assertSame([$other], $storage->files(TemporaryStorage::directory()));
+    }
+
     public function test_a_create_draft_does_not_write_until_native_create_is_clicked(): void
     {
         $draft = app(DraftStore::class)->prepare('entries', 'create', null, [['field' => 'name', 'value' => 'News']]);
@@ -1725,7 +1924,7 @@ final class Entry extends Model
 
     protected $guarded = [];
 
-    protected $casts = ['translations' => 'array', 'published' => 'boolean'];
+    protected $casts = ['gallery' => 'array', 'search_reference_images' => 'array', 'documents' => 'array', 'translations' => 'array', 'published' => 'boolean'];
 }
 
 final class EntryPolicy
@@ -1807,6 +2006,14 @@ final class EntryResource extends Resource
     {
         return $schema->components([
             TextInput::make('name')->required()->maxLength(60),
+            ...(config('assistant-test.uploads') ? [
+                FileUpload::make('main_image')->image()->disk('public')->directory('covers')->visibility('public'),
+                FileUpload::make('gallery')->image()->multiple()->reorderable()->maxFiles(2)->disk('public')->directory('gallery')->visibility('public'),
+                FileUpload::make('documents')->acceptedFileTypes(['text/plain'])->multiple()->maxFiles(2)->disk('local')->directory('documents')->visibility('private'),
+                FileUpload::make('search_reference_images')->image()->multiple()->disk('local')->directory('references')->visibility('private'),
+                FileUpload::make('protected_upload')->disabled(),
+                FileUpload::make('renamed_upload')->getUploadedFileNameForStorageUsing(fn () => 'fixed.png'),
+            ] : []),
             TextInput::make('translations.ar'),
             TextInput::make('translations.en'),
             TextInput::make('secret_code')->password(),

@@ -1,6 +1,11 @@
 <?php
 
 return [
+    'discard_files' => 'Discard attachment draft',
+    'attach_files' => 'Assign files to fields',
+    'review_files' => 'Review selected files in the form',
+    'attachment_invalid' => 'Use a supported destination and file count, or upload directly in the native form.',
+
     'confirm_save' => 'Confirm and save',
     'confirmed_save' => 'Saved the confirmed input.',
     'review_input' => 'Review the full input below before confirming.',
