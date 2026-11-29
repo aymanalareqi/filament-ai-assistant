@@ -423,17 +423,17 @@
             @endif
         >
             <div class="fia-input">
-                @if (config('filament-ai-assistant.browser_dictation'))
-                    <div class="fia-transcript" x-show="listening && preview" x-cloak
-                        x-effect="if (preview) $nextTick(() => { $el.scrollTop = $el.scrollHeight })">
-                        <span dir="auto" x-text="preview"></span>
-                    </div>
-                @endif
-                <label class="fia-sr-only" for="fia-message-{{ $this->getId() }}">{{ __('filament-ai-assistant::assistant.message') }}</label>
-                <textarea id="fia-message-{{ $this->getId() }}" x-ref="message" wire:model="message"
-                    wire:loading.attr="readonly" wire:target="send, answerActionChoice, chooseAction" rows="2" maxlength="2000" dir="auto"
-                    @disabled($recordChoice !== null)
-                    placeholder="{{ __('filament-ai-assistant::assistant.'.($actionChoice ? 'choice.action_placeholder' : 'placeholder')) }}" @error('message') aria-invalid="true" aria-describedby="fia-error-{{ $this->getId() }}" @enderror></textarea>
+                <div class="fia-message-field">
+                    <label class="fia-sr-only" for="fia-message-{{ $this->getId() }}">{{ __('filament-ai-assistant::assistant.message') }}</label>
+                    <textarea id="fia-message-{{ $this->getId() }}" x-ref="message" wire:model="message"
+                        wire:loading.attr="readonly" wire:target="send, answerActionChoice, chooseAction" rows="2" maxlength="2000" dir="auto"
+                        @disabled($recordChoice !== null)
+                        placeholder="{{ __('filament-ai-assistant::assistant.'.($actionChoice ? 'choice.action_placeholder' : 'placeholder')) }}" @error('message') aria-invalid="true" aria-describedby="fia-error-{{ $this->getId() }}" @enderror></textarea>
+                    @if (config('filament-ai-assistant.browser_dictation'))
+                        <div class="fia-interim" dir="auto" x-show="listening && interim" x-cloak
+                            x-text="interim" x-effect="if (interim) $nextTick(() => { $el.scrollTop = $el.scrollHeight })"></div>
+                    @endif
+                </div>
                 @if (config('filament-ai-assistant.browser_dictation'))
                     @include('filament-ai-assistant::dictation')
                 @endif

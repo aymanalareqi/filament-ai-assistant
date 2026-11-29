@@ -18,6 +18,12 @@ function composer(api = 'SpeechRecognition', language) {
     const events = [];
     const input = {
         isConnected: true, value: 'Draft', maxLength: 2000,
+        setRangeText(text, start, end, mode) {
+            assert.equal(start, this.value.length);
+            assert.equal(end, start);
+            this.value += text;
+            this.selectionMode = mode;
+        },
         dispatchEvent(event) { events.push(event.type); },
     };
     const state = window.filamentAssistantDictation(language);
@@ -30,7 +36,7 @@ function phrase(transcript, isFinal) {
 }
 
 for (const api of ['SpeechRecognition', 'webkitSpeechRecognition']) {
-    test(api + ' appends the buffered transcript once after stop', () => {
+    test(api + ' commits each final once while preserving manual edits and late stop results', () => {
         const { state, sessions, input, events } = composer(api, 'ar-SA');
         state.toggle();
         state.acceptDisclosure();
@@ -42,19 +48,22 @@ for (const api of ['SpeechRecognition', 'webkitSpeechRecognition']) {
         input.value = 'Manual edit';
         const first = phrase('أهلاً', true);
         session.onresult({ results: [first] });
-        assert.equal(input.value, 'Manual edit');
-        assert.equal(state.preview, 'أهلاً');
+        assert.equal(input.value, 'Manual edit أهلاً');
+        assert.equal(state.interim, '');
+        input.value = 'Revised by hand';
+        session.onresult({ results: [first, phrase('غير نهائي', false)] });
+        assert.equal(input.value, 'Revised by hand');
         input.value += ' again';
         state.toggle();
         assert.equal(session.stopped, true);
         session.onresult({ results: [first, phrase('وسهلاً', true)] });
-        assert.deepEqual(events, []);
+        assert.deepEqual(events, ['input', 'input']);
         session.onend();
         session.onend();
-        assert.equal(state.preview, '');
-        assert.equal(input.value, 'Manual edit again أهلاً وسهلاً');
+        assert.equal(state.interim, '');
+        assert.equal(input.value, 'Revised by hand again وسهلاً');
         assert.equal(state.listening, false);
-        assert.deepEqual(events, ['input']);
+        assert.deepEqual(events, ['input', 'input']);
     });
 }
 
@@ -63,7 +72,7 @@ test('cancellation ignores late results even after a new start', () => {
     state.toggle();
     state.acceptDisclosure();
     assert.equal(sessions[0].lang, 'ar-YE');
-    sessions[0].onresult({ results: [phrase('discard me', true)] });
+    sessions[0].onresult({ results: [phrase('discard me', false)] });
     state.cancel();
     state.toggle();
     state.acceptDisclosure();
@@ -122,13 +131,22 @@ test('natural end uses the latest editable textarea and drops remaining interim 
     state.toggle();
     state.acceptDisclosure();
     const [session] = sessions;
-    session.onresult({ results: [phrase('final', true), phrase('unfinished', false)] });
-    assert.equal(state.preview, 'final unfinished');
+    session.onresult({ results: [phrase('long tentative', false), phrase('tail', false)] });
+    assert.equal(state.interim, 'long tentative tail');
+    session.onresult({ results: [phrase('short', false)] });
+    assert.equal(state.interim, 'short');
+    session.onresult({ results: [] });
+    assert.equal(state.interim, '');
+    assert.equal(input.value, 'Draft');
+    assert.deepEqual(events, []);
     const replacement = { ...input, value: 'Latest draft' };
     state.$el.closest = () => ({ querySelector: () => replacement });
-    session.onend();
-    assert.equal(input.value, 'Draft');
+    session.onresult({ results: [phrase('final', true), phrase('unfinished', false)] });
     assert.equal(replacement.value, 'Latest draft final');
+    assert.equal(state.interim, 'unfinished');
+    session.onend();
+    assert.equal(state.interim, '');
+    assert.equal(input.value, 'Draft');
     assert.deepEqual(events, ['input']);
 });
 
@@ -137,12 +155,37 @@ test('readonly composer and error discard pending finals', () => {
         const { state, sessions, input, events } = composer();
         state.toggle();
         state.acceptDisclosure();
-        sessions[0].onresult({ results: [phrase('pending', true)] });
+        sessions[0].onresult({ results: [phrase('pending', false)] });
         if (cause === 'readonly') input.readOnly = true;
         else sessions[0].onerror({ error: 'network' });
+        sessions[0].onresult({ results: [phrase('pending', true)] });
         sessions[0].onend();
         assert.equal(input.value, 'Draft');
-        assert.equal(state.preview, '');
+        assert.equal(state.interim, '');
         assert.deepEqual(events, []);
     }
+});
+
+test('sending during recognition uses only the latest typed and finalized value', () => {
+    const { state, sessions, input, events } = composer();
+    let model = input.value;
+    input.dispatchEvent = event => {
+        events.push(event.type);
+        model = input.value;
+    };
+    state.toggle();
+    state.acceptDisclosure();
+    const [session] = sessions;
+    input.selectionStart = 0;
+    input.selectionEnd = 2;
+    session.onresult({ results: [phrase('confirmed', true), phrase('tentative', false)] });
+    assert.equal(input.selectionMode, 'preserve');
+    assert.equal(model, 'Draft confirmed');
+    assert.equal(state.interim, 'tentative');
+    state.cancel(); // The composer's send handler cancels recognition before sending.
+    session.onresult({ results: [phrase('confirmed', true), phrase('late', true)] });
+    session.onend();
+    assert.equal(model, 'Draft confirmed');
+    assert.equal(state.interim, '');
+    assert.deepEqual(events, ['input']);
 });
