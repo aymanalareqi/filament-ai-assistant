@@ -158,3 +158,11 @@ For a remote or custom disk, the application owner must independently verify pri
 This list is empty by default. An explicit public disk name, public default visibility or non-private configured ACL disqualifies the disk. Standard local disks must pass the local checks even when listed. The package cannot inspect cloud bucket policies or external web server aliases. When a destination is ineligible, use the native uploader.
 
 Livewire’s signed component snapshot identifies an attachment review across requests. Native save requires the matching session review and unexpired owning draft, current authorization, and the original field assignment for each remaining staged upload. Removing or reordering files and adding ordinary files with the native uploader are supported. If a review expires or its session entry is evicted, open a fresh draft.
+
+### Optional browser dictation
+
+Set `'browser_dictation' => true` in `config/filament-ai-assistant.php` and run `php artisan filament:assets` after updating the package. The default is disabled.
+
+Open the chat, choose Arabic (Yemen, `ar-YE`) or Arabic (Saudi Arabia, `ar-SA`), and select **Start dictation**. The browser may request microphone permission and send audio to its speech provider. Browser, device and language support vary. This feature uses the browser’s built-in recognition service and requires no package API key. The package receives no audio.
+
+Interim speech appears separately. Final phrases are appended to the current editable message, including any changes made while listening. Select **Stop dictation** to finish the phrase. Review the text and press **Send** yourself. Typing remains available if recognition or the microphone is unavailable.

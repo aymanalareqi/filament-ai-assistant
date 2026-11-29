@@ -50,6 +50,7 @@
             });
         },
         closeChat() {
+            this.$dispatch('fia-stop-dictation');
             this.open = false;
             this.$refs.launcher.focus({ preventScroll: true });
         },
@@ -105,6 +106,7 @@
             await this.runMessageRequest(() => this.$wire.send(this.includeRecord ? (this.recordContext?.token ?? null) : null, this.listContext?.token ?? null, ids, all));
         },
         async runMessageRequest(request) {
+            this.$dispatch('fia-stop-dictation');
             if (this.sending) return;
             this.$refs.progress.textContent = this.$refs.progress.dataset.initial;
             this.sending = true;
@@ -147,7 +149,7 @@
             </div>
 
             <div class="fia-tools">
-                <button type="button" class="fia-tool" wire:click="clearChat" wire:loading.attr="disabled" x-bind:disabled="sending"
+                <button type="button" class="fia-tool" x-on:click="$dispatch('fia-stop-dictation')" wire:click="clearChat" wire:loading.attr="disabled" x-bind:disabled="sending"
                     title="{{ __('filament-ai-assistant::assistant.conversations.new') }}" aria-label="{{ __('filament-ai-assistant::assistant.conversations.new') }}">
                     <x-filament::icon icon="heroicon-o-pencil-square" class="fia-icon" aria-hidden="true" />
                 </button>
@@ -174,12 +176,12 @@
                 @forelse ($conversations as $conversation)
                     <div @class(['fia-history-item', 'fia-history-active' => $conversationId === $conversation['id']])
                          wire:key="fia-conversation-{{ $conversation['id'] }}">
-                        <button type="button" class="fia-history-open" wire:click="openConversation('{{ $conversation['id'] }}')"
+                        <button type="button" class="fia-history-open" x-on:click="$dispatch('fia-stop-dictation')" wire:click="openConversation('{{ $conversation['id'] }}')"
                             wire:loading.attr="disabled" @if ($conversationId === $conversation['id']) aria-current="true" @endif>
                             <span dir="auto">{{ $conversation['title'] }}</span>
                             <small>{{ \Illuminate\Support\Carbon::parse($conversation['updated_at'])->locale(app()->getLocale())->diffForHumans() }}</small>
                         </button>
-                        <button type="button" class="fia-tool fia-history-delete" wire:click="deleteConversation('{{ $conversation['id'] }}')"
+                        <button type="button" class="fia-tool fia-history-delete" x-on:click="$dispatch('fia-stop-dictation')" wire:click="deleteConversation('{{ $conversation['id'] }}')"
                             wire:confirm="{{ __('filament-ai-assistant::assistant.conversations.confirm_delete') }}" wire:loading.attr="disabled"
                             title="{{ __('filament-ai-assistant::assistant.conversations.delete') }}"
                             aria-label="{{ __('filament-ai-assistant::assistant.conversations.delete_named', ['title' => $conversation['title']]) }}">
@@ -392,7 +394,7 @@
                     @if (isset($draft['confirmed_input']))
                         <p>{{ __('filament-ai-assistant::assistant.confirm_'.$draft['operation'], ['resource' => $draft['label'], 'id' => $draft['record_id']]) }}</p>
                         <pre dir="auto">{{ json_encode($draft['confirmed_input'], JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR) }}</pre>
-                        <button type="button" class="fia-review" x-show="!choosingFiles" wire:loading.attr="disabled" wire:click="confirmSave('{{ $draft['id'] }}')">
+                        <button type="button" class="fia-review" x-show="!choosingFiles" wire:loading.attr="disabled" x-on:click="$dispatch('fia-stop-dictation')" wire:click="confirmSave('{{ $draft['id'] }}')">
                             {{ __('filament-ai-assistant::assistant.confirm_save') }}
                         </button>
                     @else
@@ -415,6 +417,9 @@
         </div>
 
         <form class="fia-compose" x-on:submit.prevent="submitMessage()">
+            @if (config('filament-ai-assistant.browser_dictation'))
+                @include('filament-ai-assistant::dictation')
+            @endif
             <div class="fia-input">
                 <label class="fia-sr-only" for="fia-message-{{ $this->getId() }}">{{ __('filament-ai-assistant::assistant.message') }}</label>
                 <textarea id="fia-message-{{ $this->getId() }}" x-ref="message" wire:model="message"
