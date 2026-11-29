@@ -366,12 +366,12 @@ final class AssistantAgent implements Agent, Conversational, HasTools
                     );
                 },
             ),
-            new AssistantTool('aggregate_records', 'Get a fresh, exact count or statistic from the database. Use for “how many”, total, average, minimum, maximum, or counts by category. Never count search results. Use describe_aggregates before choosing a field, category, or condition. For a filtered count leave the top-level field unset and send the column in conditions or filters. Leave scope unset for the whole accessible resource, even when rows are checked.',
+            new AssistantTool('aggregate_records', 'Get a fresh, exact count or statistic from the database. Use for “how many”, total, average, minimum, maximum, or counts, totals and averages by category. Never count search results. Use describe_aggregates before choosing a field, category, or condition. For a filtered count leave the top-level field unset and send the column in conditions or filters. Leave scope unset for the whole accessible resource, even when rows are checked.',
                 fn (JsonSchema $schema): array => [
                     'resource' => $resourceSchema($schema)->description('Resource ID from list_resources. Omit to aggregate the current resource list.'),
                     'operation' => $schema->string()->enum(RecordAggregates::OPERATIONS)->required(),
                     'field' => $schema->string()->description('Numeric field ID from describe_aggregates. Required except for count.'),
-                    'group_by' => $schema->string()->description('Category field ID from describe_aggregates. A grouped count returns both the overall count and counts for the options, including Yes/No for boolean categories.'),
+                    'group_by' => $schema->string()->description('Category field ID from describe_aggregates. Use with count, sum or avg. For both total and average call twice with identical constraints. Each numeric group includes count, samples and value (null when no numeric samples).'),
                     'scope' => $schema->string()->enum(['resource', 'selection'])->description('Use selection only when the user asks about the checked rows.'),
                     ...$this->aggregateConstraintSchema($schema),
                 ],

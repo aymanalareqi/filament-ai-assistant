@@ -331,6 +331,62 @@ final class AssistantPackageTest extends TestCase
         }
     }
 
+    public function test_grouped_numeric_tools_apply_filters_and_record_policy_to_native_categories(): void
+    {
+        StorageSchema::table('entries', function (Blueprint $table): void {
+            $table->integer('tenant_id')->default(1);
+            $table->timestamp('created_at')->nullable();
+        });
+        Entry::addGlobalScope('tenant', fn ($query) => $query->where('tenant_id', 1));
+        Entry::query()->create(['name' => 'First', 'code' => 'x', 'price' => '10.10', 'published' => true]);
+        Entry::query()->create(['name' => 'Second', 'code' => 'y', 'price' => '20.21', 'published' => true]);
+        Entry::query()->create(['name' => 'Missing price', 'code' => 'z', 'published' => true]);
+        Entry::query()->create(['name' => 'No code or price', 'published' => true]);
+        Entry::query()->create(['name' => 'Unpublished', 'price' => '900.00']);
+        $hidden = Entry::query()->create(['name' => 'Denied', 'price' => '999.00', 'published' => true]);
+        config(['assistant-test.view_denied' => $hidden->id]);
+        Entry::query()->update(['created_at' => now()]);
+        Entry::query()->create(['name' => 'Last month', 'price' => 700, 'published' => true, 'created_at' => now()->startOfMonth()->subDay()]);
+        Entry::query()->create(['name' => 'Other tenant', 'price' => 800, 'published' => true, 'created_at' => now(), 'tenant_id' => 2]);
+        $tool = collect(app(AssistantAgent::class)->tools())->first(fn ($tool): bool => $tool->name() === 'aggregate_records');
+        $args = ['resource' => 'entries', 'group_by' => 'code', 'period' => 'this_month', 'filters' => [['field' => 'published', 'values' => ['1']]]];
+
+        foreach (['sum' => '30.31', 'avg' => '15.16'] as $operation => $expected) {
+            $result = json_decode($tool->handle(new ToolRequest([...$args, 'operation' => $operation, 'field' => 'price'])), true);
+            $this->assertSame($expected, $result['value']);
+            $this->assertSame(4, $result['records']);
+            $this->assertSame(2, $result['samples']);
+            $this->assertSame([
+                ['label' => 'Has a code', 'count' => 3, 'samples' => 2, 'value' => $expected],
+                ['label' => 'Missing code', 'count' => 1, 'samples' => 0, 'value' => null],
+            ], $result['groups']);
+        }
+
+        $count = json_decode($tool->handle(new ToolRequest([...$args, 'operation' => 'count'])), true);
+        $this->assertSame([['label' => 'Has a code', 'count' => 3], ['label' => 'Missing code', 'count' => 1]], $count['groups']);
+    }
+
+    public function test_configured_groups_combine_unknown_categories_and_keep_zero_distinct_from_missing(): void
+    {
+        FilamentAiAssistantPlugin::current()->aggregatesFor(EntryResource::class,
+            fields: ['price' => ['label' => 'Price']],
+            categories: ['code' => ['label' => 'Service', 'options' => ['a' => 'Standard', 'b' => 'Unused']]],
+        );
+        foreach ([['a', 0], ['x', 3], ['y', 9], ['y', null]] as [$code, $price]) {
+            Entry::query()->create(['name' => 'Entry', 'code' => $code, 'price' => $price]);
+        }
+        $tool = collect(app(AssistantAgent::class)->tools())->first(fn ($tool): bool => $tool->name() === 'aggregate_records');
+        foreach (['sum' => '12.00', 'avg' => '6.00'] as $operation => $other) {
+            $args = ['resource' => 'entries', 'operation' => $operation, 'field' => 'price', 'group_by' => 'code'];
+            $result = json_decode($tool->handle(new ToolRequest($args)), true);
+            $this->assertSame([
+                ['label' => 'Standard', 'count' => 1, 'samples' => 1, 'value' => '0.00'],
+                ['label' => 'Unused', 'count' => 0, 'samples' => 0, 'value' => null],
+                ['label' => __('filament-ai-assistant::assistant.aggregates.other'), 'count' => 3, 'samples' => 2, 'value' => $other],
+            ], $result['groups']);
+        }
+    }
+
     public function test_aggregate_discovery_runs_the_native_filter_rules_and_omits_hidden_filters(): void
     {
         Entry::query()->create(['name' => 'Visible code', 'code' => 'sample']);

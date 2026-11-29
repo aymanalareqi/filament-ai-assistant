@@ -89,7 +89,7 @@ final class RecordAggregates
         if ($operation === 'count' ? $fieldName !== null : $field === null) {
             $this->invalid('field');
         }
-        if ($group !== null && ($operation !== 'count' || ! isset($definition['categories'][$group]))) {
+        if ($group !== null && (! in_array($operation, ['count', 'sum', 'avg'], true) || ! isset($definition['categories'][$group]))) {
             $this->invalid('group');
         }
 
@@ -105,13 +105,14 @@ final class RecordAggregates
         $conditions = $this->applyConditions($query, $resource, $args, $table);
         $category = $group === null ? null : $definition['categories'][$group];
         $nativeFilter = $category['filter'] ?? null;
-        $result = $this->collectStatistics($query, $resource, $fieldName, $nativeFilter === null ? $group : null, $operation, $field['scale'] ?? 2);
+        $scale = $field['scale'] ?? 2;
+        $result = $this->collectStatistics($query, $resource, $fieldName, $nativeFilter === null ? $group : null, $operation, $scale, $category['options'] ?? []);
 
         if ($category !== null) {
             $result['group_label'] = $category['label'];
-            $result['groups'] = $nativeFilter === null
-                ? $this->labelGroups($result['groups'], $category['options'])
-                : $this->nativeGroupCounts($query, $resource, $nativeFilter, $category['options']);
+            if ($nativeFilter !== null) {
+                $result['groups'] = $this->nativeGroups($query, $resource, $nativeFilter, $category['options'], $fieldName, $operation, $scale);
+            }
         }
 
         return [
@@ -402,16 +403,16 @@ final class RecordAggregates
     /**
      * @param  class-string<resource>  $resource
      * @param  array<array-key, string>  $options
-     * @return list<array{label: string, count: int}>
+     * @return list<array{label: string, count: int, samples?: int, value?: string|null}>
      */
-    private function nativeGroupCounts(Builder $query, string $resource, SelectFilter $filter, array $options): array
+    private function nativeGroups(Builder $query, string $resource, SelectFilter $filter, array $options, ?string $field, string $operation, int $scale): array
     {
         $groups = [];
         foreach ($options as $value => $label) {
             $groupQuery = clone $query;
             $this->applyNativeFilter($groupQuery, $query, $filter, [(string) $value]);
-            $count = $this->collectStatistics($groupQuery, $resource, null, null, 'count', 0)['records'];
-            $groups[] = ['label' => $label, 'count' => $count];
+            $stats = $this->collectStatistics($groupQuery, $resource, $field, null, $operation, $scale);
+            $groups[] = $this->groupResult($label, $stats);
         }
 
         return $groups;
@@ -471,13 +472,16 @@ final class RecordAggregates
 
     /**
      * @param  class-string<resource>  $resource
-     * @return array{value: int|string|null, records: int, samples?: int, groups?: array<array-key, int>}
+     * @return array{value: int|string|null, records: int, samples?: int, groups?: list<array{label: string, count: int, samples?: int, value?: string|null}>}
      */
-    private function collectStatistics(Builder $query, string $resource, ?string $field, ?string $group, string $operation, int $scale): array
+    private function collectStatistics(Builder $query, string $resource, ?string $field, ?string $group, string $operation, int $scale, array $options = []): array
     {
         $count = 0;
         $samples = 0;
-        $groups = [];
+        $empty = ['records' => 0, 'samples' => 0, 'sum' => BigDecimal::zero()];
+        $indexes = array_flip(array_keys($options));
+        $otherIndex = count($indexes);
+        $buckets = array_fill(0, $otherIndex + 1, $empty);
         $sum = BigDecimal::zero();
         $extreme = null;
         $lastKey = null;
@@ -492,7 +496,8 @@ final class RecordAggregates
 
             if ($group !== null) {
                 $key = (string) $record->getRawOriginal($group);
-                $groups[$key] = ($groups[$key] ?? 0) + 1;
+                $index = $indexes[$key] ?? $otherIndex;
+                $buckets[$index]['records']++;
             }
 
             if ($field === null || ! is_numeric($raw = $record->getRawOriginal($field))) {
@@ -503,6 +508,10 @@ final class RecordAggregates
             $number = BigDecimal::of((string) $raw);
             if ($operation === 'sum' || $operation === 'avg') {
                 $sum = $sum->plus($number);
+                if ($group !== null) {
+                    $buckets[$index]['sum'] = $buckets[$index]['sum']->plus($number);
+                    $buckets[$index]['samples']++;
+                }
             } elseif ($extreme === null || ($operation === 'min' ? $number->isLessThan($extreme) : $number->isGreaterThan($extreme))) {
                 $extreme = $number;
             }
@@ -510,31 +519,52 @@ final class RecordAggregates
 
         $value = match ($operation) {
             'count' => $count,
-            'sum' => (string) $sum->toScale($scale, RoundingMode::HalfUp),
-            'avg' => $samples === 0 ? null : (string) $sum->dividedBy($samples, $scale, RoundingMode::HalfUp),
+            'sum', 'avg' => $this->numericValue($operation, $sum, $samples, $scale),
             default => $extreme === null ? null : (string) $extreme->toScale($scale, RoundingMode::HalfUp),
         };
 
-        return ['value' => $value, 'records' => $count, ...($field === null ? [] : ['samples' => $samples]), ...($group === null ? [] : ['groups' => $groups])];
+        $result = ['value' => $value, 'records' => $count, ...($field === null ? [] : ['samples' => $samples])];
+        if ($group !== null) {
+            $groups = [];
+            foreach (array_values($options) as $index => $label) {
+                $groups[] = $this->bucketResult($label, $buckets[$index], $operation, $scale);
+            }
+            if ($buckets[$otherIndex]['records'] > 0) {
+                $groups[] = $this->bucketResult(__('filament-ai-assistant::assistant.aggregates.other'), $buckets[$otherIndex], $operation, $scale);
+            }
+            $result['groups'] = $groups;
+        }
+
+        return $result;
     }
 
-    /**
-     * @param  array<array-key, int>  $counts
-     * @param  array<string, string>  $options
-     * @return list<array{label: string, count: int}>
-     */
-    private function labelGroups(array $counts, array $options): array
+    private function numericValue(string $operation, BigDecimal $sum, int $samples, int $scale): ?string
     {
-        $groups = [];
-        foreach ($options as $key => $label) {
-            $groups[] = ['label' => $label, 'count' => $counts[$key] ?? 0];
-        }
-        $other = array_sum(array_diff_key($counts, $options));
-        if ($other > 0) {
-            $groups[] = ['label' => __('filament-ai-assistant::assistant.aggregates.other'), 'count' => $other];
+        if ($operation === 'sum') {
+            return (string) $sum->toScale($scale, RoundingMode::HalfUp);
         }
 
-        return $groups;
+        return $samples === 0 ? null : (string) $sum->dividedBy($samples, $scale, RoundingMode::HalfUp);
+    }
+
+    private function bucketResult(string $label, array $bucket, string $operation, int $scale): array
+    {
+        if ($operation !== 'count') {
+            $bucket['value'] = $this->numericValue($operation, $bucket['sum'], $bucket['samples'], $scale);
+        }
+
+        return $this->groupResult($label, $bucket);
+    }
+
+    private function groupResult(string $label, array $stats): array
+    {
+        $group = ['label' => $label, 'count' => $stats['records']];
+        if (array_key_exists('value', $stats) && isset($stats['samples'])) {
+            $group['samples'] = $stats['samples'];
+            $group['value'] = $stats['samples'] === 0 ? null : $stats['value'];
+        }
+
+        return $group;
     }
 
     private function invalid(string $key): never

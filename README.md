@@ -46,6 +46,29 @@ FILAMENT_AI_ASSISTANT_MODEL=gemini-3.1-flash-lite
 
 The panel sends chat messages and limited authorized form context to the selected AI provider. Configure the resource and field filters for the data the provider should receive.
 
+## Totals and averages by category
+
+For “هذا الشهر، كم إجمالي قيمة الطلبات ومتوسط قيمة الطلب لكل خدمة؟”, first use
+`describe_aggregates` to find an allowed numeric field and category. For example,
+if the orders resource exposes `amount` and `service`, call `aggregate_records`
+twice with the same constraints:
+
+```json
+{"resource":"orders","operation":"sum","field":"amount","group_by":"service","period":"this_month"}
+```
+
+Repeat with `"operation":"avg"`. Each response includes the overall statistic
+and a `groups` list. A numeric group such as
+`{"label":"Delivery","count":3,"samples":2,"value":"15.16"}` counts all three
+visible orders but computes its value from the two numeric amounts. Values use
+the metric's decimal scale. Zero is a valid sample. Both grouped metrics return
+`null` when a group has no numeric samples. The overall sum retains its existing
+zero-on-empty behavior. Grouped counts still return only `label` and `count`.
+
+Configured category values outside the option list share the Other group.
+Native filter options use their own Filament rules and may overlap, so use the
+top-level value for the overall statistic.
+
 ## Verify the package
 
 ```sh
