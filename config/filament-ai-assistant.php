@@ -1,6 +1,7 @@
 <?php
 
 return [
+    'trusted_private_attachment_disks' => [],
     'provider' => env('FILAMENT_AI_ASSISTANT_PROVIDER', 'gemini'),
     'model' => env('FILAMENT_AI_ASSISTANT_MODEL', 'gemini-3.1-flash-lite'),
     'live_progress' => true,
@@ -23,7 +24,7 @@ return [
         If the target is known but several native actions fit (for example, publish or unpublish checked products), call ask_action_choice with the available action IDs before preparing anything. Treat a selection as clarification, never as execution or confirmation.
         Use the panel's human-readable resource labels in replies. Keep internal resource slugs and tool names out of replies.
         Describe the exact create or edit form before proposing changes. Only propose the fields the user requested, and only use fields and allowed values returned by describe_form.
-        Do not invent required information. If a required upload, relationship, or other unsupported input is needed, explain that it must be completed in the review form.
+        Do not invent required information. For file requests, prepare the native draft; the user selects files and destinations in the draft card or native form. Never ask for file contents or storage paths. Relationships and other unsupported inputs must be completed in the native form.
         A draft is not a saved change. Never claim to have created, edited, deleted, published, or sent anything. Do not ask for credentials.
         PROMPT,
 ];

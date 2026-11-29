@@ -52,7 +52,11 @@ final class DraftStore
             ];
         }
 
-        if ($patch === []) {
+        foreach ($patch as $path => $value) {
+            $fields[$path]->state($value);
+        }
+        $destinations = app(DraftAttachments::class)->destinations($form);
+        if ($patch === [] && ($changes !== [] || $destinations === [])) {
             throw ValidationException::withMessages(['assistant' => __('filament-ai-assistant::assistant.errors.no_changes')]);
         }
 
@@ -69,9 +73,12 @@ final class DraftStore
             'patch' => $patch,
             'expires' => now()->addMinutes(30)->timestamp,
         ];
+        if ($destinations !== []) {
+            $drafts[$id]['attachment_scope'] = $plugin->chatScope();
+        }
         $integration = $plugin->confirmedSaveIntegration($resource);
         $input = null;
-        if ($integration !== null && app($resource::getModel())->getConnection() === DB::connection()) {
+        if ($patch !== [] && $integration !== null && app($resource::getModel())->getConnection() === DB::connection()) {
             try {
                 $input = $this->confirmationInput($page, $patch, app($integration));
             } catch (ValidationException) {
@@ -91,8 +98,76 @@ final class DraftStore
             ]),
             'label' => $resource::getModelLabel(),
             'fields' => $preview,
+            ...($destinations ? ['upload_fields' => $destinations] : []),
             ...($input === null ? [] : ['confirmed_input' => $input, 'operation' => $operation, 'record_id' => $drafts[$id]['record']]),
         ];
+    }
+
+    public function attach(string $id, array $uploads): string
+    {
+        $key = 'filament-ai-assistant.drafts.'.$id;
+        $draft = $this->ownedAttachmentDraft($id);
+        abort_unless($draft['expires'] > now()->timestamp, 410);
+        abort_if(isset($draft['attachments']), 409);
+        $resource = $draft['resource'];
+        ['page' => $page, 'form' => $form, 'record' => $record] = $this->resources->form($resource, $draft['operation'], $draft['record']);
+        $this->authorize($page, $draft);
+        $this->verifyVersion($page, $draft);
+        $fields = $this->resources->fields($form);
+        foreach ($draft['patch'] as $path => $value) {
+            abort_unless(isset($fields[$path]), 409);
+            $fields[$path]->state($value);
+        }
+        $attachments = app(DraftAttachments::class);
+        $draft['attachments'] = $attachments->stage($form, $uploads, $draft['expires']);
+        try {
+            $draft['attachment_destinations'] = $attachments->destinationBindings($form, $draft['attachments']);
+        } catch (\Throwable $error) {
+            $attachments->discard($draft['attachments']);
+            throw $error;
+        }
+        if (isset($draft['confirmation'])) {
+            // Compete with an in-flight text confirmation using its existing unique claim.
+            try {
+                abort_unless(DB::table('filament_ai_assistant_confirmations')->insertOrIgnore([
+                    'id' => $id, 'expires' => $draft['expires'],
+                ]), 409);
+            } catch (\Throwable $error) {
+                app(DraftAttachments::class)->discard($draft['attachments']);
+                throw $error;
+            }
+        }
+        unset($draft['confirmation']);
+        // Rotate the identifier so a previously opened review cannot save the old snapshot.
+        $newId = (string) Str::uuid();
+        session()->forget($key);
+        session()->put('filament-ai-assistant.drafts.'.$newId, $draft);
+
+        return $resource::getUrl($draft['operation'], [
+            ...($record ? ['record' => $record] : []), 'assistantDraft' => $newId,
+        ]);
+    }
+
+    public function cancelAttachments(string $id): void
+    {
+        $draft = $this->ownedAttachmentDraft($id);
+        abort_unless(isset($draft['attachments']), 409);
+        session()->forget('filament-ai-assistant.drafts.'.$id);
+        app(DraftAttachments::class)->discard($draft['attachments']);
+    }
+
+    private function ownedAttachmentDraft(string $id): array
+    {
+        $key = 'filament-ai-assistant.drafts.'.$id;
+        $draft = session()->get($key);
+        $plugin = FilamentAiAssistantPlugin::current();
+        abort_unless($draft && $plugin?->canUse() && ! $plugin->restrictsTool('prepare_change')
+            && ($draft['attachment_scope'] ?? null) === $plugin->chatScope()
+            && $draft['actor'] === $this->actor() && $draft['tenant'] === $this->tenant()
+            && $draft['panel'] === \Filament\Facades\Filament::getCurrentPanel()->getId()
+            && $this->resources->contains($draft['resource']), 403);
+
+        return $draft;
     }
 
     private function confirmationInput(CreateRecord|EditRecord $page, array $patch, ConfirmedSaveIntegration $integration): ?array
@@ -175,6 +250,13 @@ final class DraftStore
             $fields[$path]->state($value);
         }
 
+        if (isset($draft['attachments'])) {
+            $attachments = app(DraftAttachments::class);
+            abort_unless($attachments->destinationBindings($page->getSchema('form'), $draft['attachments']) === ($draft['attachment_destinations'] ?? null), 403);
+            $attachments->fill($page->getSchema('form'), $draft['attachments']);
+            \Livewire\store($page)->set('assistantAttachmentDraft', $id);
+            request()->attributes->set('filament-ai-assistant.attachment-review', $id);
+        }
         $reviews = array_filter(session()->get('filament-ai-assistant.reviews', []), fn (array $review): bool => $review['expires'] > now()->timestamp);
         $reviews[$page->getId()] = ['id' => $id, ...$draft, 'patch' => array_keys($draft['patch'])];
         session()->put('filament-ai-assistant.reviews', array_slice($reviews, -16, preserve_keys: true));
@@ -184,6 +266,21 @@ final class DraftStore
     public function beforeSave(CreateRecord|EditRecord $page): ?array
     {
         $review = session()->get('filament-ai-assistant.reviews.'.$page->getId());
+
+        $binding = \Livewire\store($page)->get('assistantAttachmentDraft');
+        $manifest = [];
+        if ($binding !== null || isset($review['attachments'])) {
+            abort_unless($binding !== null && ($review['id'] ?? null) === $binding, 410);
+            abort_unless(session()->has('filament-ai-assistant.drafts.'.$binding), 410);
+            $draft = $this->ownedAttachmentDraft($binding);
+            $this->authorize($page, $draft);
+            abort_unless($draft['expires'] > now()->timestamp, 410);
+            $manifest = $draft['attachments'] ?? [];
+            abort_unless($manifest !== [] && $manifest === ($review['attachments'] ?? null), 403);
+            abort_unless(app(DraftAttachments::class)->destinationBindings($page->getSchema('form'), $manifest)
+                === ($draft['attachment_destinations'] ?? null), 403);
+        }
+        app(DraftAttachments::class)->verifyMountedFiles($page->data ?? [], $manifest);
 
         if ($review !== null) {
             $this->authorize($page, $review);
@@ -219,6 +316,7 @@ final class DraftStore
             'saved_fields' => $savedFields,
         ]);
 
+        \Livewire\store($page)->set('assistantAttachmentDraft', null);
         session()->forget('filament-ai-assistant.drafts.'.$review['id']);
         session()->forget('filament-ai-assistant.reviews.'.$page->getId());
     }
@@ -263,6 +361,7 @@ final class DraftStore
         $plugin = FilamentAiAssistantPlugin::current();
 
         abort_unless($draft !== null && $plugin?->canUse() && ! $plugin->restrictsTool('prepare_change')
+            && (! isset($draft['attachments']) || $draft['attachment_scope'] === $plugin->chatScope())
             && $plugin->allowsResource($resource)
             && $draft['actor'] === $this->actor()
             && $draft['panel'] === Filament::getCurrentPanel()->getId()

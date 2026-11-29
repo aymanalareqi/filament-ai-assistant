@@ -16,3 +16,10 @@
     <span hidden data-fia-action-modal x-data
         x-init="$nextTick(() => $dispatch('sync-action-modals', { id: @js($actionComponent), newActionNestingIndex: 0 }))"></span>
 @endif
+
+@if ($attachmentReview = request()->attributes->get('filament-ai-assistant.attachment-review'))
+    <form method="post" action="{{ \Filament\Facades\Filament::getCurrentPanel()->route('assistant-discard-attachments', array_filter(['draft' => $attachmentReview, 'tenant' => \Filament\Facades\Filament::getTenant()])) }}">
+        @csrf
+        <x-filament::button type="submit" color="gray">{{ __('filament-ai-assistant::assistant.discard_files') }}</x-filament::button>
+    </form>
+@endif
