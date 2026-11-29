@@ -158,3 +158,11 @@ For a remote or custom disk, the application owner must independently verify pri
 This list is empty by default. An explicit public disk name, public default visibility or non-private configured ACL disqualifies the disk. Standard local disks must pass the local checks even when listed. The package cannot inspect cloud bucket policies or external web server aliases. When a destination is ineligible, use the native uploader.
 
 Livewire’s signed component snapshot identifies an attachment review across requests. Native save requires the matching session review and unexpired owning draft, current authorization, and the original field assignment for each remaining staged upload. Removing or reordering files and adding ordinary files with the native uploader are supported. If a review expires or its session entry is evicted, open a fresh draft.
+
+### Optional browser dictation
+
+Set `'browser_dictation' => true` in `config/filament-ai-assistant.php` and run `php artisan filament:assets` after updating the package. The default is disabled.
+
+Set `browser_dictation_locale` to `ar-YE` (Arabic, Yemen; default) or `ar-SA` (Arabic, Saudi Arabia). Unsupported setting values use the default. Open the chat and select the microphone beside **Send**. The first use in an open composer shows a short privacy notice with **Continue** before a microphone session starts. The browser may request microphone permission and send audio to its speech provider. Browser, device and language support vary. This feature uses the browser’s built-in recognition service and requires no package API key. The package receives no audio.
+
+While listening, tentative words appear inside the message frame and can change or disappear as the browser revises them. Each finalized phrase immediately joins the editable draft. You can keep typing and editing while you dictate. Press the microphone again to stop and receive any last final result. Sending, closing chat or navigating ends capture and drops tentative words. Only the editable draft is sent when you press **Send**. A phrase that exceeds the message limit leaves the existing draft intact.

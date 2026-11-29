@@ -12,6 +12,7 @@ use Filament\Resources\Pages\ListRecords;
 use Filament\Resources\Pages\Page;
 use Filament\Resources\Pages\ViewRecord;
 use Filament\Support\Assets\Css;
+use Filament\Support\Assets\Js;
 use Filament\Support\Facades\FilamentAsset;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\Event;
@@ -43,6 +44,7 @@ final class FilamentAiAssistantServiceProvider extends ServiceProvider
         ], 'filament-ai-assistant-config');
 
         FilamentAsset::register([
+            Js::make('dictation', __DIR__.'/../resources/js/dictation.js'),
             Css::make('chat', __DIR__.'/../resources/css/chat.css'),
         ], 'alareqi/filament-ai-assistant');
 
