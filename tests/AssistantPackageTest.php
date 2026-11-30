@@ -662,6 +662,74 @@ final class AssistantPackageTest extends TestCase
         Livewire::test(AssistantChat::class)->assertSeeHtml('wire:stream="fia-progress"');
     }
 
+    public function test_wrong_form_resource_is_not_shown_as_a_permission_denial(): void
+    {
+        AssistantAgent::fake([
+            new ToolCall('describe', 'describe_form', ['resource' => 'products-not-an-id', 'operation' => 'create']),
+            'You do not have permission to create records.',
+        ])->preventStrayPrompts();
+
+        Livewire::test(AssistantChat::class)->set('message', 'Draft a new product')
+            ->call('send')->assertHasNoErrors()->assertSet('draft', null)
+            ->assertSee('I couldn’t identify the requested resource')
+            ->assertDontSee('You do not have permission to create records.');
+        $this->assertDatabaseCount('entries', 0);
+    }
+
+    public function test_form_tools_recover_with_the_authorized_canonical_resource(): void
+    {
+        $agent = new AssistantAgent(app(ResourceRegistry::class), app(DraftStore::class));
+        $tools = collect($agent->tools())->keyBy(fn ($tool) => $tool->name());
+        $bad = json_decode($tools['describe_form']->handle(new ToolRequest([
+            'resource' => 'products-not-an-id', 'operation' => 'create',
+        ])), true);
+        $this->assertSame('resource_not_found', $bad['code']);
+        $this->assertNotNull($agent->formIssue());
+
+        $catalog = json_decode($tools['list_resources']->handle(new ToolRequest), true);
+        $this->assertContains('entries', array_column($catalog, 'id'));
+        $good = json_decode($tools['prepare_change']->handle(new ToolRequest([
+            'resource' => 'entries', 'operation' => 'create', 'changes' => [['field' => 'name', 'value' => 'Preview only']],
+        ])), true);
+        $this->assertTrue($good['prepared']);
+        $this->assertNotNull($agent->draft());
+        $this->assertNull($agent->formIssue());
+        $this->assertDatabaseCount('entries', 0);
+    }
+
+    public function test_form_resource_resolution_does_not_guess_or_expose_filtered_resources(): void
+    {
+        config(['assistant-test.ambiguous-resource-name' => true]);
+        $agent = new AssistantAgent(app(ResourceRegistry::class), app(DraftStore::class), currentList: ['resource' => 'entries', 'label' => 'Entries']);
+        $tool = collect($agent->tools())->first(fn ($tool) => $tool->name() === 'describe_form');
+        $call = fn (array $args): array => json_decode($tool->handle(new ToolRequest(['operation' => 'create', ...$args])), true);
+
+        $result = $call(['resource' => ' ENTRY ']);
+        $this->assertSame('resource_ambiguous', $result['code']);
+        $this->assertSame(['entries', 'read-only-entries'], array_column($result['candidates'], 'id'));
+        $this->assertSame('resource_not_found', $call(['resource' => 'not-a-resource'])['code']);
+        $this->assertArrayHasKey('fields', $call([]));
+
+        FilamentAiAssistantPlugin::current()->allowResourceUsing(fn (string $resource) => $resource === EntryResource::class);
+        $this->assertArrayHasKey('fields', $call(['resource' => ' ENTRY ']));
+        $this->assertSame('resource_not_found', $call(['resource' => 'read-only-entries'])['code']);
+    }
+
+    public function test_form_tools_distinguish_policy_denial_from_form_error(): void
+    {
+        $agent = new AssistantAgent(app(ResourceRegistry::class), app(DraftStore::class));
+        $tool = collect($agent->tools())->first(fn ($tool) => $tool->name() === 'describe_form');
+        $call = fn (): array => json_decode($tool->handle(new ToolRequest(['resource' => 'entries', 'operation' => 'create'])), true);
+
+        config(['assistant-test.native-form-failure' => true]);
+        $this->assertSame('form_unavailable', $call()['code']);
+        $this->assertStringNotContainsString('Private fixture', $agent->formIssue());
+
+        Gate::before(fn ($user, string $ability) => $ability === 'create' ? false : null);
+        $this->assertSame('permission_denied', $call()['code']);
+        $this->assertNull($agent->draft());
+    }
+
     public function test_chat_prepares_a_draft_and_the_unmodified_native_page_validates_and_saves_it(): void
     {
         $entry = Entry::query()->create(['name' => 'Before', 'secret_code' => 'do-not-expose']);
@@ -2100,6 +2168,10 @@ final class EntryResource extends Resource
 
     public static function form(Schema $schema): Schema
     {
+        if (config('assistant-test.native-form-failure')) {
+            throw new \RuntimeException('Private fixture');
+        }
+
         return $schema->components([
             TextInput::make('name')->required()->maxLength(60),
             ...(config('assistant-test.uploads') ? [
@@ -2131,6 +2203,11 @@ final class ReadOnlyEntryResource extends Resource
     protected static ?string $slug = 'read-only-entries';
 
     protected static ?string $model = Entry::class;
+
+    public static function getModelLabel(): string
+    {
+        return config('assistant-test.ambiguous-resource-name') ? 'entry' : parent::getModelLabel();
+    }
 }
 
 final class ListEntries extends ListRecords

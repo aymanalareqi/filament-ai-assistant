@@ -74,6 +74,40 @@ final class ResourceRegistry
         return $this->resources()[$id] ?? $this->invalid(__('filament-ai-assistant::assistant.errors.resource_unavailable'));
     }
 
+    /** @return list<string> */
+    public function formResourceIds(): array
+    {
+        return array_map(strval(...), array_keys($this->resources()));
+    }
+
+    /**
+     * Only resolve canonical IDs or exact names from this user's live catalog.
+     * Never choose a resource on an ambiguous match or after an explicit miss.
+     */
+    public function resolveFormResourceId(string $value): string
+    {
+        $resources = $this->resources();
+        if (isset($resources[$value])) {
+            return $value;
+        }
+
+        $normalize = static fn (string $label): string => mb_strtolower(trim((string) preg_replace('/\s+/u', ' ', $label)));
+        $needle = $normalize($value);
+        $matches = [];
+        foreach ($resources as $id => $resource) {
+            $labels = [(string) $id, strip_tags((string) $resource::getModelLabel()), strip_tags((string) $resource::getPluralModelLabel())];
+            if ($needle !== '' && in_array($needle, array_map($normalize, $labels), true)) {
+                $matches[] = ['id' => (string) $id, 'label' => strip_tags((string) $resource::getPluralModelLabel())];
+            }
+        }
+
+        return match (count($matches)) {
+            1 => $matches[0]['id'],
+            0 => throw new FormTargetException('resource_not_found', __('filament-ai-assistant::assistant.errors.form_resource_not_found')),
+            default => throw new FormTargetException('resource_ambiguous', __('filament-ai-assistant::assistant.errors.form_resource_ambiguous'), array_slice($matches, 0, 8)),
+        };
+    }
+
     /** @param class-string<Model> $model */
     public function idForModel(string $model): ?string
     {
@@ -224,7 +258,7 @@ final class ResourceRegistry
     public function form(string $resource, string $operation, ?string $key): array
     {
         if (! in_array($operation, ['create', 'edit'], true) || ! $this->supports($resource, $operation)) {
-            $this->invalid(__('filament-ai-assistant::assistant.errors.operation_unavailable'));
+            throw new FormTargetException('operation_unavailable', __('filament-ai-assistant::assistant.errors.operation_unavailable'));
         }
 
         $page = Livewire::new($resource::getPages()[$operation]->getPage());
@@ -238,13 +272,13 @@ final class ResourceRegistry
             $record = $this->record($resource, $key);
 
             if (! $resource::canEdit($record)) {
-                $this->invalid(__('filament-ai-assistant::assistant.errors.edit_denied'));
+                throw new FormTargetException('permission_denied', __('filament-ai-assistant::assistant.errors.edit_denied'));
             }
 
             $page->mount($record->getRouteKey());
         } else {
             if (! $resource::canCreate()) {
-                $this->invalid(__('filament-ai-assistant::assistant.errors.create_denied'));
+                throw new FormTargetException('permission_denied', __('filament-ai-assistant::assistant.errors.create_denied'));
             }
 
             $page->mount();
