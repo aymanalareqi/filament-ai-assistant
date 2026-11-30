@@ -336,7 +336,9 @@
 
             @if ($draft)
                 @php($isAction = ($draft['kind'] ?? null) === 'action')
-                <div class="fia-draft" x-data="{ choosingFiles: false }">
+                <div class="fia-draft" x-data="{ choosingFiles: false, hasFiles: false }"
+                    x-on:fia-attachment-toggle="choosingFiles = $event.detail"
+                    x-on:fia-attachment-selection="hasFiles = $event.detail">
                     <div class="fia-draft-heading">
                         <span class="fia-draft-mark" aria-hidden="true">
                             <x-filament::icon icon="heroicon-o-document-text" class="fia-icon" />
@@ -374,18 +376,15 @@
                         </dl>
                     @endif
                     @if (!empty($draft['upload_fields']))
-                        <details x-on:toggle="choosingFiles = $el.open" wire:key="uploads-{{ $draft['id'] }}">
-                            <summary>{{ __('filament-ai-assistant::assistant.attach_files') }}</summary>
-                            @livewire('filament-ai-assistant.attachment-tray', ['draftId' => $draft['id']], key('attachment-tray-'.$draft['id']))
-                        </details>
+                        @livewire('filament-ai-assistant.attachment-tray', ['draftId' => $draft['id'], 'reviewUrl' => $draft['url']], key('attachment-tray-'.$draft['id']))
                     @endif
                     @if (isset($draft['confirmed_input']))
                         <p>{{ __('filament-ai-assistant::assistant.confirm_'.$draft['operation'], ['resource' => $draft['label'], 'id' => $draft['record_id']]) }}</p>
                         <pre dir="auto">{{ json_encode($draft['confirmed_input'], JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR) }}</pre>
-                        <button type="button" class="fia-review" x-show="!choosingFiles" wire:loading.attr="disabled" x-on:click="$dispatch('fia-stop-dictation')" wire:click="confirmSave('{{ $draft['id'] }}')">
+                        <button type="button" class="fia-review" x-show="!choosingFiles && !hasFiles" wire:loading.attr="disabled" x-on:click="$dispatch('fia-stop-dictation')" wire:click="confirmSave('{{ $draft['id'] }}')">
                             {{ __('filament-ai-assistant::assistant.confirm_save') }}
                         </button>
-                    @else
+                    @elseif (empty($draft['upload_fields']))
                     <a class="fia-review" href="{{ $draft['url'] }}">
                         {{ __('filament-ai-assistant::assistant.'.($isAction ? 'actions.review' : 'review')) }}
                         <x-filament::icon icon="heroicon-o-arrow-up-right" class="fia-icon fia-directional" aria-hidden="true" />

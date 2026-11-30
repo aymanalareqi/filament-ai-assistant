@@ -17,11 +17,15 @@ final class AttachmentTray extends Component implements HasSchemas
     #[Locked]
     public string $draftId;
 
+    #[Locked]
+    public string $reviewUrl;
+
     public array $files = [];
 
-    public function mount(string $draftId): void
+    public function mount(string $draftId, string $reviewUrl): void
     {
         $this->draftId = $draftId;
+        $this->reviewUrl = $reviewUrl;
         $this->form->fill();
     }
 

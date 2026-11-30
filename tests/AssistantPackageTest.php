@@ -681,7 +681,7 @@ final class AssistantPackageTest extends TestCase
             ->set('message', 'Rename Before to After')
             ->call('send')
             ->assertHasNoErrors()
-            ->assertSee('Open review form');
+            ->assertSee('Review draft');
 
         $draft = $chat->get('draft');
         $this->assertSame('Before', $entry->fresh()->name);
@@ -689,7 +689,7 @@ final class AssistantPackageTest extends TestCase
 
         Livewire::test(AssistantChat::class)
             ->assertSee('Rename Before to After')
-            ->assertSee('Open review form')
+            ->assertSee('Review draft')
             ->assertSetStrict('draft', $draft);
 
         Livewire::withQueryParams(['assistantDraft' => $this->draftId($draft)])
@@ -753,7 +753,7 @@ final class AssistantPackageTest extends TestCase
             ->call('chooseRecord', $choiceId, (string) $second->id)
             ->assertHasNoErrors()
             ->assertSet('recordChoice', null)
-            ->assertSee('Open review form')
+            ->assertSee('Review draft')
             ->assertSee('Selected Shared name B')
             ->assertSeeHtml('/entries/'.$second->id.'/edit?assistantDraft=');
 
@@ -1254,7 +1254,7 @@ final class AssistantPackageTest extends TestCase
     public function test_declined_integration_uses_the_native_form_and_rejects_chat_confirmation(): void
     {
         config(['assistant-test.native-only' => true]);
-        $chat = $this->confirmedDraftChat()->assertSee('Open review form')->assertDontSee('Confirm and save');
+        $chat = $this->confirmedDraftChat()->assertSee('Review draft')->assertDontSee('Confirm and save');
         $chat->call('confirmSave', $chat->get('draft.id'))->assertStatus(409);
         $this->assertDatabaseCount('entries', 0);
     }
@@ -1299,11 +1299,24 @@ final class AssistantPackageTest extends TestCase
         $this->assertDatabaseCount('entries', 0);
     }
 
+    public function test_attachment_tray_renders_one_review_button_and_keeps_the_plain_destination(): void
+    {
+        $draft = $this->uploadDraft();
+        $tray = Livewire::test(\Alareqi\FilamentAiAssistant\AttachmentTray::class, [
+            'draftId' => $draft['id'],
+            'reviewUrl' => $draft['url'],
+        ])->assertOk()->assertSee('Review draft')->assertDontSee('Review selected files in the form');
+        $this->assertSame(1, substr_count($tray->html(), 'class="fia-review"'));
+        $tray->assertSeeHtml('data-review-url="'.e($draft['url']).'"');
+        $tray->assertSeeHtml('x-bind:disabled=');
+        $this->assertDatabaseCount('entries', 0);
+    }
+
     public function test_stale_tray_refresh_is_empty_after_handoff_or_expiry(): void
     {
         foreach (['consumed', 'expired'] as $reason) {
             $draft = $this->uploadDraft();
-            $tray = Livewire::test(\Alareqi\FilamentAiAssistant\AttachmentTray::class, ['draftId' => $draft['id']])
+            $tray = Livewire::test(\Alareqi\FilamentAiAssistant\AttachmentTray::class, ['draftId' => $draft['id'], 'reviewUrl' => $draft['url']])
                 ->assertSeeHtml('data-assistant-upload="documents"');
             if ($reason === 'consumed') {
                 app(DraftStore::class)->attach($draft['id'], ['documents' => [UploadedFile::fake()->createWithContent('note.txt', 'Note')]]);

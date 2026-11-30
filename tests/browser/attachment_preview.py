@@ -8,27 +8,62 @@ import subprocess
 import tempfile
 import zlib
 
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import expect, sync_playwright
 
 
 def png_chunk(kind, data):
     return struct.pack("!I", len(data)) + kind + data + struct.pack("!I", zlib.crc32(kind + data))
 
 
-def check_review(page, url, directory):
-    pixels = (b"\0" + bytes([152, 36, 72]) * 24) * 24
-    png = (b"\x89PNG\r\n\x1a\n" + png_chunk(b"IHDR", struct.pack("!2I5B", 24, 24, 8, 2, 0, 0, 0))
-           + png_chunk(b"IDAT", zlib.compress(pixels)) + png_chunk(b"IEND", b""))
+def make_draft(page, url):
     page.goto(url + "/package-test/entries/create")
     page.locator(".fia-launcher").click()
     page.locator(".fia-compose textarea").fill("Prepare a new item")
     page.locator(".fia-send").click()
+    review = page.get_by_role("button", name="Review draft", exact=True)
+    review.wait_for()
+    assert review.count() == 1
+    assert review.is_enabled()
+    assert not page.get_by_role("link", name="Review draft", exact=True).count()
+    return review
+
+
+def check_plain_review(page, url):
+    review = make_draft(page, url)
+    original = review.evaluate("button => button.form.dataset.reviewUrl")
+    with page.expect_navigation():
+        review.click()
+    assert page.url == original
+    assert not page.locator(".filepond--file-info-main").count()
+
+
+def check_review(page, url, directory):
+    pixels = (b"\0" + bytes([152, 36, 72]) * 24) * 24
+    png = (b"\x89PNG\r\n\x1a\n" + png_chunk(b"IHDR", struct.pack("!2I5B", 24, 24, 8, 2, 0, 0, 0))
+           + png_chunk(b"IDAT", zlib.compress(pixels)) + png_chunk(b"IEND", b""))
+    review = make_draft(page, url)
+    original = review.evaluate("button => button.form.dataset.reviewUrl")
     page.locator("summary", has_text="Assign files").click()
     tray = page.locator('[data-assistant-upload="main_image"]')
+    # Hold the real temporary upload until we have observed the disabled state.
+    held = []
+    upload_pattern = "**/upload-file*"
+    page.route(upload_pattern, lambda route: held.append(route))
     tray.locator(".filepond--browser").set_input_files({
         "name": "review-fixture.png", "mimeType": "image/png", "buffer": png,
     })
+    expect(review).to_be_disabled()
+    tray.locator('.filepond--item[data-filepond-item-state="processing"]').wait_for()
+    # The first upload request is signed before this intercepted request.
+    for _ in range(500):
+        if held:
+            break
+        page.wait_for_timeout(20)
+    assert len(held) == 1, held
+    held.pop().continue_()
+    page.unroute(upload_pattern)
     tray.locator('.filepond--item[data-filepond-item-state="processing-complete"]').wait_for()
+    expect(review).to_be_enabled()
     assert tray.locator(".filepond--file-info-main").inner_text() == "review-fixture.png"
     errors = []
     page.on("response", lambda response: errors.append(response.status) if response.status >= 400 else None)
@@ -40,8 +75,8 @@ def check_review(page, url, directory):
     })
     documents.locator('.filepond--item[data-filepond-item-state="processing-complete"]').wait_for()
     with page.expect_navigation():
-        page.get_by_role("button", name="Review selected files in the form").click()
-    assert "assistantDraft=" in page.url
+        review.click()
+    assert "assistantDraft=" in page.url and page.url != original
     native = page.locator('.fi-fo-file-upload').first
     native.locator(".filepond--file-info-main", has_text="review-fixture.png").wait_for()
     canvas = native.locator(".filepond--image-preview canvas").first
@@ -79,9 +114,10 @@ if __name__ == "__main__":
         server = subprocess.Popen([php, "-S", address, router], env=env)
         try:
             browser = playwright.chromium.launch(executable_path=os.environ.get("CHROMIUM_EXECUTABLE"))
+            check_plain_review(browser.new_page(), url)
             check_review(browser.new_page(), url, directory)
             browser.close()
-            print("Native review displayed the PNG thumbnail and generic document filename before Save.")
+            print("One review button opened both the plain draft and the attachment draft; PNG pixels and the document filename appeared before Save.")
         finally:
             server.terminate()
             server.wait()

@@ -3,7 +3,8 @@
 return [
     'discard_files' => 'Discard attachment draft',
     'attach_files' => 'Assign files to fields',
-    'review_files' => 'Review selected files in the form',
+    'attachment_pending' => 'Wait for the attachment upload to finish, then review the draft.',
+    'attachment_failed' => 'An attachment could not be uploaded. Retry it or remove it before reviewing the draft.',
     'attachment_invalid' => 'Use a supported destination and file count, or upload directly in the native form.',
 
     'dictation' => [
@@ -45,7 +46,7 @@ return [
     'draft_for' => 'Draft for :resource',
     'before' => 'Current',
     'after' => 'Proposed',
-    'review' => 'Open review form',
+    'review' => 'Review draft',
     'prepared' => 'I prepared a draft. Review the changes and save them in the resource form if they look right.',
     'message' => 'Your message',
     'placeholder' => 'Write a message…',

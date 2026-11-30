@@ -120,7 +120,7 @@ Only the human-facing button invokes confirmation. The server resolves the store
 
 ### Assign chat attachments to native upload fields
 
-Ask the assistant to prepare a create or edit draft, including an upload-only draft. Expand **Assign files to fields** in the draft card. Each eligible destination has a native Filament FileUpload control labelled with the field and its visibility. Drop files or browse, wait for the upload indicator to finish, check thumbnails and filenames, then choose **Review selected files in the form**. Filament opens the native form with the selected files. The user can review or reorder an enabled gallery there before clicking the native save button.
+Ask the assistant to prepare a create or edit draft, including an upload-only draft. Expand **Assign files to fields** in the draft card. Each eligible destination has a native Filament FileUpload control labelled with the field and its visibility. Drop files or browse, wait for the upload indicator to finish, check thumbnails and filenames, then choose **Review draft**. The same button opens the native form with the draft data and any files you assigned, or with just the draft data if no files were chosen. It does not navigate while an upload is pending or failed. Retry or remove a failed file before reviewing. The user can review or reorder an enabled gallery there before clicking the native save button.
 
 For example, an item form can declare:
 
