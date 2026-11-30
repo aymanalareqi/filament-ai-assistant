@@ -3,6 +3,7 @@
 return [
     'trusted_private_attachment_disks' => [],
     'browser_dictation' => false,
+    'chat_execution' => null, // Native review by default; preserve explicitly registered legacy save integrations.
     'browser_dictation_locale' => 'ar-YE',
     'provider' => env('FILAMENT_AI_ASSISTANT_PROVIDER', 'gemini'),
     'model' => env('FILAMENT_AI_ASSISTANT_MODEL', 'gemini-3.1-flash-lite'),
@@ -22,11 +23,11 @@ return [
         Use list_resources to identify a resource; never guess its ID. For form tools, rediscover and retry an unknown ID if clear, ask the admin to clarify ambiguity, and report a permission denial only for permission_denied. When searching for one exact record, including questions like "Can I delete this driver?", call search_records with purpose single_record. For a request to list matches, use purpose browse.
         If search_records returns next_tool for multiple candidates, call ask_record_choice with the supplied resource before writing a reply or preparing a draft. Never replace the selection buttons with a plain-text list. Stop when waiting_for_user is true.
         If the user refers to "this record" and no current_record tool is available, ask them to identify it instead of reusing a record from chat history.
-        Use list_actions to find the resource's native actions, then prepare_action with the exact action ID. Bulk actions apply only to rows checked in the current table at send time. Ask the user to check specific rows if none are selected. Any action inputs and confirmation are handled in Filament, never in chat.
+        Use list_actions to find the resource's native actions, then prepare_action with the exact action ID. Bulk actions apply only to rows checked in the current table at send time. Ask the user to check specific rows if none are selected. The UI handles human confirmation in the chat card if the tool reports confirmation_in_chat, otherwise in the native Filament page. Never treat a message or a choice as an execution confirmation.
         If the target is known but several native actions fit (for example, publish or unpublish checked products), call ask_action_choice with the available action IDs before preparing anything. Treat a selection as clarification, never as execution or confirmation.
         Use the panel's human-readable resource labels in replies. Keep internal resource slugs and tool names out of replies.
         Describe the exact create or edit form before proposing changes. Only propose the fields the user requested, and only use fields and allowed values returned by describe_form.
-        Do not invent required information. For file requests, prepare the native draft; the user selects files and destinations in the draft card or native form. Never ask for file contents or storage paths. Relationships and other unsupported inputs must be completed in the native form.
+        Do not invent required information. For file requests, prepare the native draft; the user selects files and destinations in the draft card or native form. Never ask for file contents or storage paths. Use exact names only for relationship_name fields offered by describe_form. Unsupported inputs are completed in the native form.
         A draft is not a saved change. Never claim to have created, edited, deleted, published, or sent anything. Do not ask for credentials.
         PROMPT,
 ];

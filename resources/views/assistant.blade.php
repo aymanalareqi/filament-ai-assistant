@@ -27,7 +27,7 @@
         },
         syncPageContext() {
             const list = document.querySelector('[data-fia-list-context]')?.dataset;
-            this.listContext = list?.token ? { token: list.token, label: list.resourceLabel, component: list.component } : null;
+            this.listContext = list?.token ? { token: list.token, label: list.resourceLabel, component: list.component, resource: list.resource } : null;
             const next = document.querySelector('[data-fia-record-context]')?.dataset;
             if ((this.recordContext?.token ?? null) === (next?.token ?? null)) return;
             this.recordContext = next?.token ? { token: next.token, label: next.recordLabel, resource: next.resourceLabel } : null;
@@ -121,6 +121,7 @@
     }"
     x-on:livewire:navigated.document="syncPageContext()"
     x-on:keydown.escape.stop="if (open) closeChat()"
+    x-on:filament-ai-assistant-executed="syncPageContext(); if (listContext?.resource === $event.detail.resource) Livewire.find(listContext.component)?.$refresh()"
     x-on:filament-ai-assistant-response="scheduleLatestScroll($event.detail.resetScroll === true)"
 >
     <section
@@ -378,12 +379,22 @@
                     @if (!empty($draft['upload_fields']))
                         @livewire('filament-ai-assistant.attachment-tray', ['draftId' => $draft['id'], 'reviewUrl' => $draft['url']], key('attachment-tray-'.$draft['id']))
                     @endif
-                    @if (isset($draft['confirmed_input']))
+                    @if (isset($draft['chat_action']))
+                        <p class="fia-action-warning">{{ $draft['chat_action']['effect'] }}</p>
+                        <button type="button" class="fia-review" wire:loading.attr="disabled" x-on:click="$dispatch('fia-stop-dictation')"
+                            wire:click="confirmChatAction('{{ $draft['id'] }}', {{ $draft['chat_action']['destructive'] ? 'true' : 'false' }})">
+                            {{ __('filament-ai-assistant::assistant.'.($draft['chat_action']['destructive'] ? 'confirm_delete' : 'confirm_action')) }}
+                        </button>
+                        <a class="fia-review" href="{{ $draft['url'] }}">{{ __('filament-ai-assistant::assistant.actions.review') }}</a>
+                    @elseif (isset($draft['confirmed_input']))
                         <p>{{ __('filament-ai-assistant::assistant.confirm_'.$draft['operation'], ['resource' => $draft['label'], 'id' => $draft['record_id']]) }}</p>
                         <pre dir="auto">{{ json_encode($draft['confirmed_input'], JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR) }}</pre>
                         <button type="button" class="fia-review" x-show="!choosingFiles && !hasFiles" wire:loading.attr="disabled" x-on:click="$dispatch('fia-stop-dictation')" wire:click="confirmSave('{{ $draft['id'] }}')">
                             {{ __('filament-ai-assistant::assistant.confirm_save') }}
                         </button>
+                        @if (empty($draft['upload_fields']))
+                            <a class="fia-review" href="{{ $draft['url'] }}">{{ __('filament-ai-assistant::assistant.review') }}</a>
+                        @endif
                     @elseif (empty($draft['upload_fields']))
                     <a class="fia-review" href="{{ $draft['url'] }}">
                         {{ __('filament-ai-assistant::assistant.'.($isAction ? 'actions.review' : 'review')) }}
@@ -453,9 +464,13 @@
                 <p class="fia-dictation-feedback" role="status" aria-live="polite"
                     x-text="(@js(__('filament-ai-assistant::assistant.dictation')))[status] || ''"></p>
             @endif
-            @error('message')
-                <p id="fia-error-{{ $this->getId() }}" role="alert" class="fia-error">{{ $message }}</p>
-            @enderror
+            @if ($errors->has('message'))
+                <div id="fia-error-{{ $this->getId() }}" role="alert" class="fia-error">
+                    @foreach ($errors->get('message') as $message)
+                        <p>{{ $message }}</p>
+                    @endforeach
+                </div>
+            @endif
             @if ($budgetNotice && ! $errors->has('message'))
                 <p class="fia-action-warning" role="status">{{ $budgetNotice }}</p>
             @endif

@@ -8,7 +8,7 @@
 @endif
 
 @if ($listContext = request()->attributes->get('filament-ai-assistant.current-list'))
-    <span hidden data-fia-list-context data-token="{{ $listContext['token'] }}"
+    <span hidden data-fia-list-context data-resource="{{ $listContext['resource'] ?? '' }}" data-token="{{ $listContext['token'] }}"
         data-resource-label="{{ $listContext['label'] }}" data-component="{{ $listContext['component'] }}"></span>
 @endif
 

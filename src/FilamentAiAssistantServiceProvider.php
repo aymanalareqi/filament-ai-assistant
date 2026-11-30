@@ -87,7 +87,8 @@ final class FilamentAiAssistantServiceProvider extends ServiceProvider
                 && request()->isMethod('GET') && request()->routeIs($component::getRouteName())) {
                 $listContext = app(CurrentRecordContext::class)->issueList($component::getResource());
                 request()->attributes->set('filament-ai-assistant.current-list',
-                    $listContext === null ? null : [...$listContext, 'component' => $component->getId()]);
+                    $listContext === null ? null : [...$listContext, 'component' => $component->getId(),
+                        'resource' => $component::getResource()::getSlug(\Filament\Facades\Filament::getCurrentPanel())]);
             }
 
             $actionId = request()->query('assistantAction');

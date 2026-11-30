@@ -88,6 +88,11 @@ final class AssistantActivityRecorder
         $this->write($page, AssistantActivity::SUCCEEDED, [(string) $record->getKey()]);
     }
 
+    public function chatSaveFinished(Page $page): void
+    {
+        $this->write($page, AssistantActivity::SUCCEEDED);
+    }
+
     public function actionFinished(Page $page): void
     {
         $this->write($page);

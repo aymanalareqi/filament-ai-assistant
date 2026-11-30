@@ -287,7 +287,7 @@ final class DraftStore
         return $input;
     }
 
-    public function confirm(string $id): void
+    public function confirm(string $id): string
     {
         $draft = session()->get('filament-ai-assistant.drafts.'.$id);
         $confirmation = $draft['confirmation'] ?? null;
@@ -300,7 +300,7 @@ final class DraftStore
         abort_unless($draft['expires'] > now()->timestamp, 410);
         abort_unless(app($resource::getModel())->getConnection() === DB::connection(), 409);
 
-        DB::transaction(function () use ($id, $resource, $draft, $confirmation): void {
+        [$page, $savedRecord] = DB::transaction(function () use ($id, $resource, $draft, $confirmation): array {
             $claims = DB::table('filament_ai_assistant_confirmations');
             (clone $claims)->where('expires', '<=', now()->timestamp)->delete();
             abort_unless($claims->insertOrIgnore(['id' => $id, 'expires' => $draft['expires']]), 409);
@@ -315,9 +315,23 @@ final class DraftStore
             $integration = app($confirmation['integration']);
             $input = $this->confirmationInput($page, $draft['patch'], $integration);
             abort_unless($input !== null && $input === $confirmation['input'], 409);
+            $this->activity->watch($page, $id, 'draft:'.$draft['operation'], $resource::getModelLabel(), $draft['record'] === null ? [] : [$draft['record']]);
             $integration->save($page, $input);
+
+            return [$page, $this->activity->savedRecord($page) ?? $page->getRecord()];
         });
         session()->forget('filament-ai-assistant.drafts.'.$id);
+        if ($savedRecord instanceof Model) {
+            $this->activity->draftSaved($page, $savedRecord);
+        } else {
+            $this->activity->chatSaveFinished($page);
+        }
+        Log::info('Filament AI assistant chat draft saved.', [
+            'actor_id' => $draft['actor'], 'resource' => $resource, 'operation' => $draft['operation'],
+            'record_id' => $savedRecord?->getKey(), 'fields' => array_keys($confirmation['input']),
+        ]);
+
+        return $resource::getSlug(Filament::getCurrentPanel());
     }
 
     public function isPending(string $id): bool
@@ -332,10 +346,15 @@ final class DraftStore
         }
 
         $draft = session()->get('filament-ai-assistant.drafts.'.$id);
-        abort_if(isset($draft['confirmation']), 409);
         $this->authorize($page, $draft);
         abort_unless($draft['expires'] > now()->timestamp, 410, __('filament-ai-assistant::assistant.errors.expired'));
         $this->verifyVersion($page, $draft);
+        if (isset($draft['confirmation'])) {
+            // Opening the native form and confirming in chat are mutually exclusive for this proposal.
+            abort_unless(DB::table('filament_ai_assistant_confirmations')->insertOrIgnore(['id' => $id, 'expires' => $draft['expires']]), 409);
+            unset($draft['confirmation']);
+            session()->put('filament-ai-assistant.drafts.'.$id, $draft);
+        }
 
         $fields = $this->resources->fields($page->getSchema('form'));
         foreach ($draft['patch'] as $path => $value) {

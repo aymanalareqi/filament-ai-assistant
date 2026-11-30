@@ -328,7 +328,7 @@ final class AssistantAgent implements Agent, Conversational, HasTools
                     $this->reportProgress('preparing_action');
                     $this->draft = $actions->prepare($args['resource'], $args['operation'], $args['record_id'] ?? null, $this->selection);
 
-                    return ['prepared' => true, 'records' => count($this->draft['records'])];
+                    return ['prepared' => true, 'records' => count($this->draft['records']), 'confirmation_in_chat' => isset($this->draft['chat_action'])];
                 },
             ),
         ];
