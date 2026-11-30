@@ -34,6 +34,46 @@ final class FilamentAiAssistantPlugin implements Plugin
     /** @var array{daily_budget: ?int, monthly_budget: ?int, warn_at_percentage: int}|null */
     private ?array $tokenBudget = null;
 
+    private bool|Closure|null $chatExecution = null;
+
+    private array $confirmedActions = [];
+
+    /** Set the panel's preferred execution mode. No integrations are enabled by this setting alone. */
+    public function chatExecution(bool|Closure $enabled = true): self
+    {
+        $this->chatExecution = $enabled;
+
+        return $this;
+    }
+
+    private function chatExecutionSetting(): ?bool
+    {
+        if ($this->chatExecution instanceof Closure) {
+            return ($this->chatExecution)();
+        }
+
+        return $this->chatExecution ?? config('filament-ai-assistant.chat_execution');
+    }
+
+    /** Register a single-record, input-free native action with an equivalent host workflow. */
+    public function confirmActionFor(string $resource, string $action, string $integration, bool $destructive = false): self
+    {
+        if (! preg_match('/^(row|edit|view):[a-zA-Z][a-zA-Z0-9_-]*$/D', $action)
+            || ! is_subclass_of($integration, ConfirmedActionIntegration::class)) {
+            throw new \InvalidArgumentException('Expected a single-record native action and a ConfirmedActionIntegration class.');
+        }
+
+        $this->confirmedActions[$resource][$action] = ['class' => $integration, 'destructive' => $destructive];
+
+        return $this;
+    }
+
+    /** @internal */
+    public function confirmedActionIntegration(string $resource, string $action): ?array
+    {
+        return $this->chatExecutionSetting() === true ? ($this->confirmedActions[$resource][$action] ?? null) : null;
+    }
+
     /** @var array<class-string<Resource>, class-string<ConfirmedSaveIntegration>> */
     private array $confirmedSaves = [];
 
@@ -49,7 +89,8 @@ final class FilamentAiAssistantPlugin implements Plugin
 
     public function confirmedSaveIntegration(string $resource): ?string
     {
-        return $this->confirmedSaves[$resource] ?? null;
+        // Existing integrations were already explicitly opted in before the panel switch existed.
+        return $this->chatExecutionSetting() === false ? null : ($this->confirmedSaves[$resource] ?? null);
     }
 
     private array $resourceRelationshipSelections = [];

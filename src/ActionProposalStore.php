@@ -13,6 +13,7 @@ use Filament\Resources\Pages\ViewRecord;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
@@ -125,6 +126,10 @@ final class ActionProposalStore
             'versions' => $this->versions($records),
             'expires' => now()->addMinutes(30)->timestamp,
         ];
+        $direct = $records->count() === 1 ? $this->directPreview($page, $key, $action, $records->first()) : null;
+        if ($direct !== null) {
+            $proposals[$id]['chat_confirmation'] = $direct;
+        }
         session()->put('filament-ai-assistant.actions', array_slice($proposals, -8, preserve_keys: true));
 
         $pageKey = $this->native->pageKey($surface);
@@ -141,7 +146,88 @@ final class ActionProposalStore
             'label' => $recordId === null ? $resource::getPluralModelLabel() : $resource::getModelLabel(),
             'records' => $records->map(fn (Model $record): array => $this->recordPreview($resource, $record))->all(),
             'warning' => $this->nativeDeleteDescription($action),
+            ...($direct === null ? [] : ['chat_action' => [
+                'destructive' => $direct['registration']['destructive'],
+                'effect' => $direct['effect'],
+            ]]),
         ];
+    }
+
+    private function directPreview(Page $page, string $key, Action $action, Model $record): ?array
+    {
+        $registration = FilamentAiAssistantPlugin::current()->confirmedActionIntegration($page::getResource(), $key);
+        if ($registration === null || ! $this->native->requiresRecord($this->native->surface($key))
+            || $record->getConnection() !== DB::connection() || $page->mountedActionHasSchema($action)
+            || $action instanceof \Filament\Actions\ForceDeleteAction
+            || ($action instanceof DeleteAction && ! $registration['destructive'])) {
+            return null;
+        }
+
+        $effect = app($registration['class'])->preview($page, $record);
+        if ($effect === null || trim(strip_tags($effect)) === '' || mb_strlen($effect) > 500) {
+            return null;
+        }
+
+        return ['registration' => $registration, 'effect' => trim(strip_tags($effect))];
+    }
+
+    /** @internal Accepts only a server-side proposal from the human confirmation control. */
+    public function confirmInChat(string $id, bool $destructive): string
+    {
+        $proposal = session()->get('filament-ai-assistant.actions.'.$id);
+        $plugin = FilamentAiAssistantPlugin::current();
+        abort_unless(Str::isUuid($id) && $proposal && $plugin?->canUse() && ! $plugin->restrictsTool('prepare_action')
+            && $proposal['scope'] === $plugin->chatScope() && isset($proposal['chat_confirmation'])
+            && count($proposal['ids']) === 1, 403);
+        $resource = $proposal['resource'];
+        $key = $proposal['action'];
+        $approved = $proposal['chat_confirmation'];
+        abort_unless($this->resources->contains($resource) && $plugin->hasActionDiscovery($resource)
+            && $destructive === $approved['registration']['destructive']
+            && $plugin->confirmedActionIntegration($resource, $key) === $approved['registration'], 403);
+        abort_unless($proposal['expires'] > now()->timestamp, 410);
+        abort_unless(app($resource::getModel())->getConnection() === DB::connection(), 409);
+        $claimed = false;
+        try {
+            [$page, $record] = DB::transaction(function () use ($id, $proposal, $resource, $key, $approved, &$claimed): array {
+                $record = $resource::getEloquentQuery()->whereKey($proposal['ids'][0])->lockForUpdate()->first();
+                abort_unless($record && $this->canSee($resource, $record), 403);
+                abort_unless($this->versions(collect([$record])) === $proposal['versions'], 409);
+                $page = $this->native->page($resource, $this->native->surface($key), $record);
+                $action = $page === null ? null : $this->native->resolve($page, $key, $record->getKey());
+                abort_unless($page && $action, 403);
+                $this->authorizeAction($page, $proposal, $action);
+                abort_unless($this->directPreview($page, $key, $action, $record) === $approved, 409);
+                abort_unless($proposal['expires'] > now()->timestamp, 410);
+
+                // Coordinate with native review, which uses this same atomic cache claim.
+                $claimed = Cache::add($this->confirmationKey($id), true, max(1, $proposal['expires'] - now()->timestamp));
+                abort_unless($claimed, 409);
+                $claims = DB::table('filament_ai_assistant_confirmations');
+                (clone $claims)->where('expires', '<=', now()->timestamp)->delete();
+                abort_unless($claims->insertOrIgnore(['id' => $id, 'expires' => $proposal['expires']]), 409);
+                $this->activity->watch($page, $id, $key, $this->native->label($action), $proposal['ids']);
+                app($approved['registration']['class'])->execute($page, $record);
+                if ($action instanceof DeleteAction) {
+                    $remaining = $record->fresh();
+                    abort_unless($remaining === null || (in_array(\Illuminate\Database\Eloquent\SoftDeletes::class, class_uses_recursive($remaining), true)
+                        && $remaining->trashed()), 409);
+                }
+
+                return [$page, $record];
+            });
+        } finally {
+            // After execution started, use a fresh proposal even on failure. Do not replay an uncertain outcome.
+            if ($claimed) {
+                session()->forget('filament-ai-assistant.actions.'.$id);
+            }
+        }
+        $this->activity->draftSaved($page, $record);
+        Log::info('Filament AI assistant chat action completed.', [
+            'actor_id' => Filament::auth()->id(), 'resource' => $resource, 'operation' => $key, 'record_ids' => $proposal['ids'],
+        ]);
+
+        return $resource::getSlug(Filament::getCurrentPanel());
     }
 
     public function isPending(string $id): bool

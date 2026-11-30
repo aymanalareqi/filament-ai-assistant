@@ -78,6 +78,24 @@ $plugin->withToolRestrictions(
 
 On the page, select a role and check the tools it should be blocked from using. Clearing the checkbox removes only that denial. Any matching role blocks the tool for the current panel, guard and tenant. Supply memberships for that scope. Tool restrictions cover built-ins and custom tools. Revoking prepare_change or prepare_action also blocks pending assistant reviews. With no configuration the package uses its existing discovery and authorization and does not query the denials table.
 
+### Choose the panel's execution mode
+
+Native review is the default for a new panel. To permit reviewed chat execution, enable it on the panel and register only the specific workflows the host application can run equivalently:
+
+```php
+$plugin->chatExecution()
+    ->confirmSavesFor(DeliveryZoneResource::class, DeliveryZoneChatSave::class)
+    ->confirmActionFor(DeliveryZoneResource::class, 'edit:delete', DeliveryZoneChatDelete::class, destructive: true);
+```
+
+`chatExecution(false)` uses native review, even for registered integrations. Pass a closure returning a boolean to read a host-managed panel setting at runtime, or set `chat_execution` in the package configuration as the default across panels. Unset/null preserves already explicitly registered create/edit integrations for backward compatibility; it never enables new single-record action confirmations. Permissions, resource restrictions and tool denials are not changed by the switch. Use `php artisan migrate` to ensure the existing confirmations table is installed. On multi-worker deployments use a shared cache backend with atomic `add`, as for native action proposals.
+
+#### Confirm a supported single-record action
+
+Register an exact discovered, allowed native action ID. The action must target one record, support native review and have no additional action form inputs. Implement `ConfirmedActionIntegration` in the host. Its side-effect-free `preview(Page $page, Model $record): ?string` describes the actual effect (for deletion, whether it can be restored and material consequences). Returning null falls back to native review. Its `execute(Page $page, Model $record): void` must call the same authorized domain service as the native action, including hooks, invariants and lifecycle work. Do not opt in when these cannot be shared. Throw on failure and defer external side effects until commit. Never register force delete or bulk operations as direct chat actions in this version.
+
+The card shows the action, exact record and consequences. A destructive action uses its own **Confirm deletion** control. A typed response or the model cannot trigger execution. The server rechecks the panel mode, role, record eligibility, permissions, version and exact displayed consequence. It locks the scoped record and uses a shared native/chat claim plus a durable transaction claim. A failed action rolls back and needs a fresh proposal, not an automatic retry. Once a write commits, chat shows an execution receipt and refreshes the matching open list. Activity logging uses the existing opt-in activity setting.
+
 ### Confirm a supported create or edit in chat
 
 The default **Open review form** flow uses the native Filament create/edit page. To enable **Confirm and save** for one resource, run `php artisan migrate` and register a host integration on that panel:
@@ -116,7 +134,7 @@ final class DeliveryZoneChatSave implements ConfirmedSaveIntegration
 
 The package fills a freshly mounted native form with the proposed patch and validates it. The integration's side-effect-free `preview()` returns the **complete**, validated input to the shared workflow, using permitted field paths and scalar or null values. Every proposed field must be represented. Its exact values appear in chat, including any normalization. Return null for unsupported operations, hidden inputs, uploads, relationships, or logic unique to the native page. Missing required form input or a validation exception during preparation also keeps the native review form. Use `save()` for the same host authorization, mutation hooks, events and persistence as the native workflow. Failure must throw. External side effects must be deferred until after commit.
 
-Only the human-facing button invokes confirmation. The server resolves the stored draft and rechecks its original user, panel, tenant, resource, operation, record, role restrictions and current policy. It locks an edited row, checks its version and validates the input again. A changed preview or record requires a fresh draft. A unique confirmation claim and the host save commit together on the default database connection. Use native review for workflows spanning connections or external systems. Successful repeat requests cannot save twice. Confirmation expires after 30 minutes; expired claim rows are removed during subsequent confirmations.
+Only the human-facing button invokes confirmation. The server resolves the stored draft and rechecks its original user, panel, tenant, resource, operation, record, role restrictions and current policy. It locks an edited row, checks its version and validates the input again. A changed preview or record requires a fresh draft. A unique confirmation claim and the host save commit together on the default database connection. Use native review for workflows spanning connections or external systems. Successful repeat requests cannot save twice. Confirmation expires after 30 minutes; expired claim rows are removed during subsequent confirmations. Opening the native review instead consumes the direct-save option for that proposal. Relationship changes, attachment transfer, custom fields, and crop-enabled imagery still use the native form; enable further combinations only through a separately reviewed parity implementation.
 
 ### Resolve a named relationship in a native draft
 

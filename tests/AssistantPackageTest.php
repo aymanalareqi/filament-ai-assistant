@@ -1358,6 +1358,109 @@ final class AssistantPackageTest extends TestCase
         $chat->call('clearChat')->assertForbidden();
     }
 
+    private function directDeleteChat(Entry $entry)
+    {
+        AssistantAgent::fake([
+            new ToolCall('prepare', 'prepare_action', ['resource' => 'entries', 'operation' => 'edit:delete', 'record_id' => (string) $entry->id]),
+            'Ready.',
+        ])->preventStrayPrompts();
+
+        return Livewire::test(AssistantChat::class)->set('message', 'Prepare to delete entry')->call('send')->assertHasNoErrors();
+    }
+
+    public function test_direct_single_delete_requires_opt_in_and_separate_exact_confirmation(): void
+    {
+        $plugin = FilamentAiAssistantPlugin::current()->confirmActionFor(EntryResource::class, 'edit:delete', FixtureDirectDelete::class, destructive: true);
+        $entry = Entry::create(['name' => 'Selected entry']);
+        $other = Entry::create(['name' => 'Other entry']);
+        $this->directDeleteChat($entry)->assertDontSee('Confirm deletion');
+        $plugin->chatExecution();
+        $chat = $this->directDeleteChat($entry)->assertSee('Confirm deletion')->assertSee('This entry will be permanently deleted.');
+        $id = $chat->get('draft.id');
+        $this->assertModelExists($entry);
+        $this->assertDirectActionStatus($id, false, 403);
+        $chat->call('confirmChatAction', $id, true)->assertSee('Completed Delete.')
+            ->assertDispatched('filament-ai-assistant-executed', resource: 'entries');
+        $chat->call('confirmChatAction', $id, true)->assertHasNoErrors();
+        $this->assertModelMissing($entry);
+        $this->assertModelExists($other);
+        $this->assertDatabaseHas('filament_ai_assistant_confirmations', ['id' => $id]);
+    }
+
+    private function assertDirectActionStatus(string $id, bool $destructive, int $status): void
+    {
+        try {
+            app(ActionProposalStore::class)->confirmInChat($id, $destructive);
+            $this->fail('Expected the direct action to be rejected.');
+        } catch (\Symfony\Component\HttpKernel\Exception\HttpException $error) {
+            $this->assertSame($status, $error->getStatusCode());
+        }
+    }
+
+    public function test_direct_delete_rechecks_mode_permissions_and_version_before_writing(): void
+    {
+        $plugin = FilamentAiAssistantPlugin::current()->chatExecution()
+            ->confirmActionFor(EntryResource::class, 'edit:delete', FixtureDirectDelete::class, destructive: true);
+        $entry = Entry::create(['name' => 'Original']);
+        $chat = $this->directDeleteChat($entry);
+        $id = $chat->get('draft.id');
+        $plugin->chatExecution(false);
+        $this->assertDirectActionStatus($id, true, 403);
+        $plugin->chatExecution();
+        config(['assistant-test.delete_denied' => $entry->id]);
+        $this->assertDirectActionStatus($id, true, 403);
+        config(['assistant-test.delete_denied' => null]);
+        $entry->update(['name' => 'Changed']);
+        $this->assertDirectActionStatus($id, true, 409);
+        $this->assertDatabaseHas('entries', ['id' => $entry->id, 'name' => 'Changed']);
+        $this->assertDatabaseCount('filament_ai_assistant_confirmations', 0);
+    }
+
+    public function test_failed_chat_action_rolls_back_and_cannot_replay_even_from_a_stale_session(): void
+    {
+        FilamentAiAssistantPlugin::current()->chatExecution()
+            ->confirmActionFor(EntryResource::class, 'edit:delete', FixtureDirectDelete::class, destructive: true);
+        $entry = Entry::create(['name' => 'Original']);
+        $chat = $this->directDeleteChat($entry);
+        $id = $chat->get('draft.id');
+        $key = 'filament-ai-assistant.actions.'.$id;
+        $stale = session()->get($key);
+        config(['assistant-test.reject-direct-delete' => true]);
+        $chat->call('confirmChatAction', $id, true)->assertHasErrors('message');
+        $this->assertModelExists($entry);
+        session()->put($key, $stale);
+        config(['assistant-test.reject-direct-delete' => false]);
+        try {
+            app(ActionProposalStore::class)->confirmInChat($id, true);
+            $this->fail('An attempted proposal must not execute twice.');
+        } catch (\Symfony\Component\HttpKernel\Exception\HttpException $error) {
+            $this->assertSame(409, $error->getStatusCode());
+        }
+        $this->assertModelExists($entry);
+    }
+
+    public function test_native_review_consumes_the_eligible_chat_save_without_saving(): void
+    {
+        $chat = $this->confirmedDraftChat()->assertSee('Confirm and save')->assertSee('Review draft');
+        $id = $chat->get('draft.id');
+        $review = Livewire::withQueryParams(['assistantDraft' => $id])->test(CreateEntry::class)
+            ->assertSet('data.name', 'Proposed');
+        $this->assertDatabaseCount('entries', 0);
+        $chat->call('confirmSave', $id)->assertForbidden();
+        $review->call('create')->assertHasNoFormErrors();
+        $this->assertDatabaseCount('entries', 1);
+    }
+
+    public function test_explicit_native_only_mode_disables_legacy_chat_save_but_leaves_the_form(): void
+    {
+        FilamentAiAssistantPlugin::current()->chatExecution(false);
+        $chat = $this->confirmedDraftChat()->assertDontSee('Confirm and save')->assertSee('Review draft');
+        $this->assertArrayNotHasKey('confirmed_input', $chat->get('draft'));
+        Livewire::withQueryParams(['assistantDraft' => $chat->get('draft.id')])->test(CreateEntry::class)
+            ->assertSet('data.name', 'Proposed');
+        $this->assertDatabaseCount('entries', 0);
+    }
+
     private function confirmedDraftChat(?Entry $record = null)
     {
         FilamentAiAssistantPlugin::current()->confirmSavesFor(EntryResource::class, FixtureConfirmedSave::class);
@@ -2411,6 +2514,22 @@ final class FixtureConfirmedSave implements \Alareqi\FilamentAiAssistant\Confirm
         $record->fill($input)->saveOrFail();
         if (config('assistant-test.reject-save')) {
             throw ValidationException::withMessages(['name' => 'Host rejected this change.']);
+        }
+    }
+}
+
+final class FixtureDirectDelete implements \Alareqi\FilamentAiAssistant\ConfirmedActionIntegration
+{
+    public function preview(\Filament\Resources\Pages\Page $page, Model $record): ?string
+    {
+        return 'This entry will be permanently deleted.';
+    }
+
+    public function execute(\Filament\Resources\Pages\Page $page, Model $record): void
+    {
+        $record->delete();
+        if (config('assistant-test.reject-direct-delete')) {
+            throw ValidationException::withMessages(['assistant' => 'Host rejected this deletion.']);
         }
     }
 }

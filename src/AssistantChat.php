@@ -232,15 +232,45 @@ final class AssistantChat extends Component
             return;
         }
         abort_unless(isset($this->draft['confirmed_input']) && $this->draft['id'] === $draftId, 409);
+        $this->resetErrorBag('message');
         try {
-            $drafts->confirm($draftId);
+            $resource = $drafts->confirm($draftId);
         } catch (ValidationException $exception) {
-            $this->addError('message', $exception->getMessage());
+            foreach (array_slice($exception->validator->errors()->all(), 0, 6) as $message) {
+                $this->addError('message', $message);
+            }
 
             return;
         }
         $this->draft = null;
         $this->saveTurn(__('filament-ai-assistant::assistant.confirm_save'), __('filament-ai-assistant::assistant.confirmed_save'));
+        $this->dispatch('filament-ai-assistant-executed', resource: $resource);
+    }
+
+    public function confirmChatAction(string $draftId, bool $destructive, ActionProposalStore $actions): void
+    {
+        $this->authorizeConversation();
+        if ($this->draft === null) {
+            return;
+        }
+        abort_unless(isset($this->draft['chat_action']) && $this->draft['id'] === $draftId
+            && $this->draft['chat_action']['destructive'] === $destructive, 409);
+        $this->resetErrorBag('message');
+        try {
+            $resource = $actions->confirmInChat($draftId, $destructive);
+        } catch (ValidationException $exception) {
+            if (! $actions->isPending($draftId)) {
+                $this->draft = null;
+            }
+            $this->addError('message', $exception->getMessage());
+
+            return;
+        }
+        $label = $this->draft['action_label'];
+        $this->draft = null;
+        $this->saveTurn(__('filament-ai-assistant::assistant.'.($destructive ? 'confirm_delete' : 'confirm_action')),
+            __('filament-ai-assistant::assistant.confirmed_action', ['action' => $label]));
+        $this->dispatch('filament-ai-assistant-executed', resource: $resource);
     }
 
     public function chooseAction(ActionProposalStore $actions, string $choiceId, string $operation): void
