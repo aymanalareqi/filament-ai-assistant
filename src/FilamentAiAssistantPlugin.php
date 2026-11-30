@@ -187,6 +187,8 @@ final class FilamentAiAssistantPlugin implements Plugin
     public function register(Panel $panel): void
     {
         $panel->authenticatedTenantRoutes(static function (): void {
+            \Illuminate\Support\Facades\Route::get('assistant-drafts/{draft}/preview/{field}/{token}', [DraftAttachmentController::class, 'preview'])
+                ->whereUuid('draft')->where('field', '[a-z][a-z0-9_]*')->where('token', '[a-f0-9]{64}')->name('assistant-attachment-preview');
             \Illuminate\Support\Facades\Route::post('assistant-drafts/{draft}/attachments', DraftAttachmentController::class)
                 ->whereUuid('draft')->middleware('throttle:20,1')->block()->name('assistant-attachments');
             \Illuminate\Support\Facades\Route::post('assistant-drafts/{draft}/discard-attachments', [DraftAttachmentController::class, 'discard'])

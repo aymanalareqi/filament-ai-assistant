@@ -376,19 +376,7 @@
                     @if (!empty($draft['upload_fields']))
                         <details x-on:toggle="choosingFiles = $el.open" wire:key="uploads-{{ $draft['id'] }}">
                             <summary>{{ __('filament-ai-assistant::assistant.attach_files') }}</summary>
-                            <form method="post" enctype="multipart/form-data" action="{{ \Filament\Facades\Filament::getCurrentPanel()->route('assistant-attachments', array_filter(['draft' => $draft['id'], 'tenant' => \Filament\Facades\Filament::getTenant()])) }}">
-                                @csrf
-                                @foreach ($draft['upload_fields'] as $path => $destination)
-                                    <label class="block" x-data="{ details: '' }">{{ $destination['label'] }} ({{ $destination['visibility'] }})
-                                        <input type="file" name="attachments[{{ $path }}][]"
-                                            @if ($destination['multiple']) multiple @endif accept="{{ $destination['accept'] }}"
-                                            x-on:change="details = Array.from($el.files, f => f.name + ' (' + Math.ceil(f.size / 1024) + ' KiB)').join(', ')">
-                                        <span x-text="details"></span>
-                                    </label>
-                                @endforeach
-                                <button type="submit" class="fia-review">{{ __('filament-ai-assistant::assistant.review_files') }}</button>
-                                @error('attachments') <p role="alert">{{ $message }}</p> @enderror
-                            </form>
+                            @livewire('filament-ai-assistant.attachment-tray', ['draftId' => $draft['id']], key('attachment-tray-'.$draft['id']))
                         </details>
                     @endif
                     @if (isset($draft['confirmed_input']))

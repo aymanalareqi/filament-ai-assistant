@@ -1282,6 +1282,74 @@ final class AssistantPackageTest extends TestCase
         return UploadedFile::fake()->createWithContent($name, base64_decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jIr8AAAAASUVORK5CYII='));
     }
 
+    public function test_generic_review_file_is_an_authorized_binary_attachment(): void
+    {
+        $file = UploadedFile::fake()->createWithContent('notes.txt', 'Synthetic review document');
+        $page = $this->mountAttachmentReview(['documents' => [$file]]);
+        $field = collect($page->instance()->getSchema('form')->getFlatFields())->first(fn ($field) => $field->getName() === 'documents');
+        $page->call('callSchemaComponentMethod', $field->getKey(), 'getUploadedFiles', []);
+        $metadata = array_values($page->effects['returns'][0])[0];
+        $this->assertSame('notes.txt', $metadata['name']);
+        $this->assertSame('application/octet-stream', $metadata['type']);
+        $response = $this->get($metadata['url'])->assertOk()->assertHeader('Content-Type', 'application/octet-stream')
+            ->assertHeader('Content-Disposition', 'attachment')->assertHeader('X-Content-Type-Options', 'nosniff');
+        $this->assertSame($file->getContent(), $response->streamedContent());
+        $this->actingAs(FixtureUser::query()->create(['allowed' => true]));
+        $this->get($metadata['url'])->assertForbidden();
+        $this->assertDatabaseCount('entries', 0);
+    }
+
+    public function test_stale_tray_refresh_is_empty_after_handoff_or_expiry(): void
+    {
+        foreach (['consumed', 'expired'] as $reason) {
+            $draft = $this->uploadDraft();
+            $tray = Livewire::test(\Alareqi\FilamentAiAssistant\AttachmentTray::class, ['draftId' => $draft['id']])
+                ->assertSeeHtml('data-assistant-upload="documents"');
+            if ($reason === 'consumed') {
+                app(DraftStore::class)->attach($draft['id'], ['documents' => [UploadedFile::fake()->createWithContent('note.txt', 'Note')]]);
+                session()->save();
+            } else {
+                $this->travel(31)->minutes();
+            }
+            $tray->call('$refresh')->assertOk()->assertDontSeeHtml('data-assistant-upload="documents"');
+        }
+    }
+
+    public function test_filepond_initial_metadata_loads_the_owned_preview_without_saving(): void
+    {
+        $png = $this->png('cover.png');
+        $page = $this->mountAttachmentReview(['main_image' => [$png]]);
+        $field = collect($page->instance()->getSchema('form')->getFlatFields())->first(fn ($field) => $field->getName() === 'main_image');
+        $page->call('callSchemaComponentMethod', $field->getKey(), 'getUploadedFiles', []);
+        $metadata = array_values($page->effects['returns'][0])[0];
+        $this->assertSame('cover.png', $metadata['name']);
+        $this->assertSame('image/png', $metadata['type']);
+        $response = $this->get($metadata['url'])->assertOk()->assertHeader('Content-Type', 'image/png')
+            ->assertHeader('X-Content-Type-Options', 'nosniff');
+        $this->assertStringContainsString('no-store', $response->headers->get('Cache-Control'));
+        $this->assertSame($png->getContent(), $response->streamedContent());
+        $this->assertDatabaseCount('entries', 0);
+        $this->assertSame([], Storage::disk('public')->allFiles());
+
+        $actor = Filament::auth()->user();
+        $this->actingAs(FixtureUser::query()->create(['allowed' => true]));
+        $this->get($metadata['url'])->assertForbidden();
+        $this->actingAs($actor);
+        $id = session()->get('filament-ai-assistant.reviews.'.$page->instance()->getId().'.id');
+        Filament::setTenant(new Entry(['name' => 'Other workspace']));
+        try {
+            app(DraftStore::class)->previewFile($id, 'main_image', basename($metadata['url']));
+            $this->fail('A different tenant must not read this draft image.');
+        } catch (\Symfony\Component\HttpKernel\Exception\HttpException $exception) {
+            $this->assertSame(403, $exception->getStatusCode());
+        } finally {
+            Filament::setTenant(null);
+        }
+        $this->post(Filament::getCurrentPanel()->route('assistant-discard-attachments', ['draft' => $id]))->assertRedirect();
+        $this->get($metadata['url'])->assertForbidden();
+        $this->assertSame([], TemporaryStorage::storage()->files(TemporaryStorage::directory()));
+    }
+
     public function test_chat_uploads_handoff_to_the_native_form_and_store_in_destination_order(): void
     {
         $this->uploadDraft();
