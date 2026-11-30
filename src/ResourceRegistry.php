@@ -5,6 +5,7 @@ namespace Alareqi\FilamentAiAssistant;
 use Filament\Facades\Filament;
 use Filament\Forms\Components\DateTimePicker;
 use Filament\Forms\Components\Field;
+use Filament\Forms\Components\FileUpload;
 use Filament\Forms\Components\RichEditor;
 use Filament\Forms\Components\Select;
 use Filament\Forms\Components\Textarea;
@@ -290,6 +291,14 @@ final class ResourceRegistry
     /** @return array<string, Field> */
     public function fields(Schema $form): array
     {
+        return array_filter($this->writableFields($form), static fn (Field $field): bool => $field instanceof TextInput
+            || $field instanceof Textarea || $field instanceof Toggle || $field instanceof DateTimePicker
+            || $field instanceof RichEditor || ($field instanceof Select && ! $field->hasRelationship() && ! $field->isMultiple()));
+    }
+
+    /** @internal @return array<string, Field> */
+    public function writableFields(Schema $form): array
+    {
         $page = $form->getLivewire();
         $plugin = FilamentAiAssistantPlugin::current();
         $fields = [];
@@ -309,15 +318,11 @@ final class ResourceRegistry
                 || $field->isHidden() || $field->isDisabled() || ! $field->isDehydrated()
                 || (method_exists($field, 'isReadOnly') && $field->isReadOnly())
                 || ($field instanceof TextInput && $field->isPassword())
-                || ($field instanceof RichEditor && $field->isJson())
-                || ($field instanceof Select && ($field->hasRelationship() || $field->isMultiple()))) {
+                || ($field instanceof RichEditor && $field->isJson())) {
                 continue;
             }
 
-            if ($field instanceof TextInput || $field instanceof Textarea || $field instanceof Toggle
-                || $field instanceof DateTimePicker || $field instanceof RichEditor || $field instanceof Select) {
-                $fields[$path] = $field;
-            }
+            $fields[$path] = $field;
         }
 
         return $fields;
@@ -348,6 +353,34 @@ final class ResourceRegistry
                 'required' => $field->isRequired(),
                 'current' => is_string($value) ? Str::limit(strip_tags($value), 2000) : (is_scalar($value) ? $value : null),
                 ...($field instanceof Select ? ['options' => $this->options($field)] : []),
+            ];
+        }
+
+        $relations = app(RelationshipSelections::class);
+        foreach ($relations->configured($form) as $path => $definition) {
+            if ($field = $relations->field($form, $path)) {
+                $result[] = [
+                    'key' => $path,
+                    'label' => strip_tags((string) $field->getLabel()),
+                    'type' => 'relationship_name',
+                    'required' => $field->isRequired(),
+                    'depends_on' => $definition['depends_on'],
+                ];
+            }
+        }
+
+        $attachments = app(DraftAttachments::class)->destinations($form);
+        foreach ($this->writableFields($form) as $path => $field) {
+            if (! $field instanceof FileUpload) {
+                continue;
+            }
+            $result[] = [
+                'key' => $path,
+                'label' => strip_tags((string) $field->getLabel()),
+                'type' => 'file_upload',
+                'required' => $field->isRequired(),
+                'multiple' => $field->isMultiple(),
+                'upload_via' => isset($attachments[$path]) ? 'draft_attachments' : 'native_review_form',
             ];
         }
 

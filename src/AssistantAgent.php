@@ -227,7 +227,7 @@ final class AssistantAgent implements Agent, Conversational, HasTools
                     };
                 },
             ),
-            new AssistantTool('describe_form', 'Describe fields and current values for a native Filament form. Use a canonical resource ID from list_resources or the current page context. On resource_not_found, discover the correct ID with list_resources and retry; on resource_ambiguous, ask which resource the user means. Report lack of permission only for permission_denied. Omitted fields are not supported.',
+            new AssistantTool('describe_form', 'Describe fields and current values for a native Filament form. Use a canonical resource ID from list_resources or the current page context. On resource_not_found, discover the correct ID with list_resources and retry; on resource_ambiguous, ask which resource the user means. Report lack of permission only for permission_denied. For file_upload, state upload_via accurately: draft_attachments means the draft attachment picker; native_review_form means the field exists and is completed after opening Review draft. Do not infer absence or lack of permission from omission.',
                 fn (JsonSchema $schema): array => $this->targetSchema($schema),
                 fn (Request $request): array => $this->runFormTool(function () use ($request): array {
                     $args = $request->validate($this->targetRules());
@@ -239,7 +239,7 @@ final class AssistantAgent implements Agent, Conversational, HasTools
                     return ['fields' => $this->resources->describe($context['form'])];
                 }),
             ),
-            new AssistantTool('prepare_change', 'Prepare a draft for admin review. Does not save any record. Use a canonical resource ID from list_resources or the current page context. On resource_not_found, discover the correct ID with list_resources and retry; on resource_ambiguous, ask which resource the user means. Report lack of permission only for permission_denied. For an upload-only request send an empty changes list so the user can choose files and destinations. Send selected field values as strings or null. Use true or false as strings for toggles.',
+            new AssistantTool('prepare_change', 'Prepare a draft for admin review. Does not save any record. Use a canonical resource ID from list_resources or the current page context. On resource_not_found, discover the correct ID with list_resources and retry; on resource_ambiguous, ask which resource the user means. Report lack of permission only for permission_denied. For an upload-only request send an empty changes list so the user can choose files and destinations. Send selected field values as strings or null. Use true or false as strings for toggles. For relationship_name fields pass the exact related name given by the user, never a guessed ID. On relationship_ambiguous or relationship_dependent, ask for clarification or direct the user to the native form; never select an arbitrary match. Do not pass file_upload fields in changes.',
                 fn (JsonSchema $schema): array => [
                     ...$this->targetSchema($schema),
                     'changes' => $schema->array()->items($schema->object([

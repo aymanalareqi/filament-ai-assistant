@@ -52,6 +52,30 @@ final class FilamentAiAssistantPlugin implements Plugin
         return $this->confirmedSaves[$resource] ?? null;
     }
 
+    private array $resourceRelationshipSelections = [];
+
+    /**
+     * Register an exact-name Eloquent query for a single native BelongsTo field.
+     * Register prerequisite fields first. The query must preserve application and tenant scope.
+     */
+    public function relationshipSelectionFor(string $resource, string $field, Closure $query, array $dependsOn = []): self
+    {
+        $registered = $this->resourceRelationshipSelections[$resource] ?? [];
+        if (! preg_match('/^[a-z][a-z0-9_]*$/D', $field) || isset($registered[$field])
+            || array_diff($dependsOn, array_keys($registered))) {
+            throw new \InvalidArgumentException('Register relationship fields once, after all their prerequisites.');
+        }
+        $this->resourceRelationshipSelections[$resource][$field] = ['query' => $query, 'depends_on' => $dependsOn];
+
+        return $this;
+    }
+
+    /** @internal */
+    public function relationshipSelections(string $resource): array
+    {
+        return $this->resourceRelationshipSelections[$resource] ?? [];
+    }
+
     private array $tools = [];
 
     private ?Closure $roleOptions = null;

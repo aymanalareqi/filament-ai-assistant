@@ -24,6 +24,10 @@ use Filament\Actions\DeleteBulkAction;
 use Filament\Facades\Filament;
 use Filament\FilamentServiceProvider;
 use Filament\Forms\Components\TextInput;
+use Filament\Forms\Components\Select;
+use Filament\Schemas\Components\Utilities\Get;
+use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Filament\Forms\Components\FileUpload;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Storage;
@@ -124,6 +128,8 @@ final class AssistantPackageTest extends TestCase
         StorageSchema::create('entries', function (Blueprint $table): void {
             $table->id();
             $table->string('name');
+            $table->unsignedBigInteger('category_id')->nullable();
+            $table->unsignedBigInteger('brand_id')->nullable();
             $table->string('code')->nullable();
             $table->json('translations')->nullable();
             $table->string('secret_code')->nullable();
@@ -136,10 +142,127 @@ final class AssistantPackageTest extends TestCase
             $table->boolean('published')->default(false);
         });
 
+        StorageSchema::create('fixture_categories', function (Blueprint $table): void {
+            $table->id();
+            $table->json('name');
+        });
+        StorageSchema::create('fixture_brands', function (Blueprint $table): void {
+            $table->id();
+            $table->json('name');
+            $table->unsignedBigInteger('category_id');
+            $table->boolean('active')->default(true);
+        });
         Gate::policy(Entry::class, EntryPolicy::class);
+        Gate::define('view', fn (FixtureUser $user, Model $record): bool => config('assistant-test.denied-brand') !== $record->getKey()
+            || ! $record instanceof FixtureBrand);
         $this->actingAs(FixtureUser::query()->create(['allowed' => true]));
         Filament::setCurrentPanel(Filament::getPanel('package-test'));
         Filament::bootCurrentPanel();
+    }
+
+    private function relationshipTools(): array
+    {
+        config(['assistant-test.relationships' => true, 'assistant-test.uploads' => true, 'assistant-test.reference-editor' => true]);
+        FilamentAiAssistantPlugin::current()
+            ->relationshipSelectionFor(EntryResource::class, 'category_id', fn (string $name): Builder => FixtureCategory::query()->where(fn (Builder $query) => $query->where('name->ar', $name)->orWhere('name->en', $name)))
+            ->relationshipSelectionFor(EntryResource::class, 'brand_id', fn (string $name): Builder => FixtureBrand::query()->where(fn (Builder $query) => $query->where('name->ar', $name)->orWhere('name->en', $name)), dependsOn: ['category_id'])
+            ->confirmSavesFor(EntryResource::class, FixtureConfirmedSave::class);
+
+        return collect(app(AssistantAgent::class)->tools())->keyBy(fn ($tool) => $tool->name())->all();
+    }
+
+    private function callFormTool(array $tools, string $tool, array $args = []): array
+    {
+        return json_decode($tools[$tool]->handle(new ToolRequest(['resource' => 'entries', 'operation' => 'create', ...$args])), true, flags: JSON_THROW_ON_ERROR);
+    }
+
+    public function test_form_tools_describe_upload_routes_and_stage_dependent_relationships_with_an_image(): void
+    {
+        Storage::fake('public');
+        Storage::fake('local');
+        config(['livewire.temporary_file_upload.disk' => 'local']);
+        $tools = $this->relationshipTools();
+        $categories = FixtureCategory::create(['name' => ['ar' => 'عطور', 'en' => 'Perfumes']]);
+        $other = FixtureCategory::create(['name' => ['ar' => 'بخور', 'en' => 'Incense']]);
+        FixtureBrand::create(['name' => ['ar' => 'ندى', 'en' => 'Nada'], 'category_id' => $other->id]);
+        $brand = FixtureBrand::create(['name' => ['ar' => 'ندى', 'en' => 'Nada'], 'category_id' => $categories->id]);
+
+        $fields = array_column($this->callFormTool($tools, 'describe_form')['fields'], null, 'key');
+        $this->assertSame('relationship_name', $fields['category_id']['type']);
+        $this->assertSame(['category_id'], $fields['brand_id']['depends_on']);
+        $this->assertSame('draft_attachments', $fields['main_image']['upload_via']);
+        $this->assertSame('draft_attachments', $fields['gallery']['upload_via']);
+        $this->assertSame('native_review_form', $fields['search_reference_images']['upload_via']);
+        $this->assertArrayNotHasKey('current', $fields['search_reference_images']);
+        $this->assertArrayNotHasKey('protected_upload', $fields);
+        $this->assertArrayNotHasKey('secret_code', $fields);
+
+        $this->assertTrue($this->callFormTool($tools, 'prepare_change', ['changes' => [
+            ['field' => 'brand_id', 'value' => 'Nada'],
+            ['field' => 'name', 'value' => 'عطر الندى'],
+            ['field' => 'category_id', 'value' => 'عطور'],
+        ]])['prepared']);
+        $drafts = session()->get('filament-ai-assistant.drafts');
+        $id = array_key_first($drafts);
+        $this->assertArrayNotHasKey('confirmation', $drafts[$id]);
+        $this->assertDatabaseCount('entries', 0);
+        $url = Filament::getCurrentPanel()->route('assistant-attachments', ['draft' => $id]);
+        $response = $this->post($url, ['attachments' => ['main_image' => [$this->png('cover.png')]]])->assertSessionHasNoErrors()->assertRedirect();
+        parse_str(parse_url($response->headers->get('Location'), PHP_URL_QUERY), $params);
+
+        $page = Livewire::withQueryParams($params)->test(CreateEntry::class);
+        $this->assertEquals($categories->id, $page->get('data.category_id'));
+        $this->assertEquals($brand->id, $page->get('data.brand_id'));
+        $this->assertSame('cover.png', array_values($page->get('data.main_image'))[0]->getClientOriginalName());
+        $this->assertDatabaseCount('entries', 0);
+        $page->call('create')->assertHasNoFormErrors();
+        $entry = Entry::sole();
+        $this->assertEquals($brand->id, $entry->brand_id);
+        $this->assertEquals($categories->id, $entry->category_id);
+        Storage::disk('public')->assertExists($entry->main_image);
+    }
+
+    public function test_relationship_names_require_an_authorized_unambiguous_native_match_and_do_not_accept_ids(): void
+    {
+        $tools = $this->relationshipTools();
+        $category = FixtureCategory::create(['name' => ['ar' => 'عطور', 'en' => 'Perfumes']]);
+        $data = ['name' => ['ar' => 'ندى', 'en' => 'Nada'], 'category_id' => $category->id];
+        $first = FixtureBrand::create($data);
+        $duplicate = FixtureBrand::create($data);
+        FixtureBrand::create([...$data, 'active' => false]);
+        $prepare = fn (string $name): array => $this->callFormTool($tools, 'prepare_change', ['changes' => [
+            ['field' => 'category_id', 'value' => 'Perfumes'], ['field' => 'brand_id', 'value' => $name],
+        ]]);
+
+        $this->assertSame('relationship_unavailable', $prepare((string) $first->id)['code']);
+        $this->assertSame('relationship_ambiguous', $prepare('ندى')['code']);
+        $this->assertSame([], session()->get('filament-ai-assistant.drafts', []));
+        config(['assistant-test.denied-brand' => $duplicate->id]);
+        $this->assertTrue($prepare('ندى')['prepared']);
+        $id = array_key_first(session()->get('filament-ai-assistant.drafts'));
+        config(['assistant-test.denied-brand' => $first->id]);
+        Livewire::withQueryParams(['assistantDraft' => $id])->test(CreateEntry::class)->assertStatus(409);
+        $this->assertDatabaseCount('entries', 0);
+    }
+
+    public function test_changing_category_on_edit_does_not_silently_keep_or_clear_a_brand(): void
+    {
+        $tools = $this->relationshipTools();
+        $category = FixtureCategory::create(['name' => ['en' => 'Perfumes']]);
+        $different = FixtureCategory::create(['name' => ['en' => 'Incense']]);
+        $brand = FixtureBrand::create(['name' => ['en' => 'Nada'], 'category_id' => $category->id]);
+        $entry = Entry::create(['name' => 'Existing', 'category_id' => $category->id, 'brand_id' => $brand->id]);
+        $prepare = fn (array $changes): array => $this->callFormTool($tools, 'prepare_change', [
+            'operation' => 'edit', 'record_id' => (string) $entry->id, 'changes' => $changes,
+        ]);
+        $change = ['field' => 'category_id', 'value' => 'Incense'];
+        $this->assertSame('relationship_dependent', $prepare([$change])['code']);
+        $this->assertSame('relationship_unavailable', $prepare([$change, ['field' => 'brand_id', 'value' => 'Nada']])['code']);
+        $this->assertTrue($prepare([$change, ['field' => 'brand_id', 'value' => null]])['prepared']);
+        $id = array_key_first(session()->get('filament-ai-assistant.drafts'));
+        Livewire::withQueryParams(['assistantDraft' => $id])->test(EditEntry::class, ['record' => $entry->getRouteKey()])
+            ->assertSet('data.category_id', (string) $different->id)->assertSet('data.brand_id', null);
+        $this->assertEquals($brand->id, $entry->fresh()->brand_id);
     }
 
     public function test_tool_denial_applies_to_chat_and_previously_exposed_handles(): void
@@ -2088,7 +2211,35 @@ final class Entry extends Model
 
     protected $guarded = [];
 
+    public function category(): BelongsTo
+    {
+        return $this->belongsTo(FixtureCategory::class);
+    }
+
+    public function brand(): BelongsTo
+    {
+        return $this->belongsTo(FixtureBrand::class);
+    }
+
     protected $casts = ['gallery' => 'array', 'search_reference_images' => 'array', 'documents' => 'array', 'translations' => 'array', 'published' => 'boolean'];
+}
+
+final class FixtureCategory extends Model
+{
+    public $timestamps = false;
+
+    protected $guarded = [];
+
+    protected $casts = ['name' => 'array'];
+}
+
+final class FixtureBrand extends Model
+{
+    public $timestamps = false;
+
+    protected $guarded = [];
+
+    protected $casts = ['name' => 'array'];
 }
 
 final class EntryPolicy
@@ -2174,11 +2325,15 @@ final class EntryResource extends Resource
 
         return $schema->components([
             TextInput::make('name')->required()->maxLength(60),
+            ...(config('assistant-test.relationships') ? [
+                Select::make('category_id')->relationship('category', 'name')->getOptionLabelFromRecordUsing(fn (FixtureCategory $record): string => $record->name['en'])->required(),
+                Select::make('brand_id')->relationship('brand', 'name', modifyQueryUsing: fn (Builder $query, Get $get): Builder => $query->where('category_id', $get('category_id'))->where('active', true))->getOptionLabelFromRecordUsing(fn (FixtureBrand $record): string => $record->name['en']),
+            ] : []),
             ...(config('assistant-test.uploads') ? [
                 FileUpload::make('main_image')->image()->disk('public')->directory('covers')->visibility('public'),
                 FileUpload::make('gallery')->image()->multiple()->reorderable()->maxFiles(2)->disk('public')->directory('gallery')->visibility('public'),
                 FileUpload::make('documents')->acceptedFileTypes(['text/plain'])->multiple()->maxFiles(2)->disk('local')->directory('documents')->visibility('private'),
-                FileUpload::make('search_reference_images')->image()->multiple()->disk('local')->directory('references')->visibility('private'),
+                FileUpload::make('search_reference_images')->image()->multiple()->disk('local')->directory('references')->visibility('private')->imageEditor((bool) config('assistant-test.reference-editor')),
                 FileUpload::make('protected_upload')->disabled(),
                 FileUpload::make('renamed_upload')->getUploadedFileNameForStorageUsing(fn () => 'fixed.png'),
             ] : []),

@@ -122,6 +122,9 @@ return [
         'busy' => 'The assistant is answering another message. Try again when it finishes.',
     ],
     'errors' => [
+        'relationship_unavailable' => 'No available exact match for :field. Check the name and its prerequisites or select it in the native form.',
+        'relationship_ambiguous' => 'More than one available match for :field. Ask for a more specific name or use the native form; do not choose automatically.',
+        'relationship_dependent' => 'Changing a prerequisite affects :field. Ask which name to use or whether to clear the value.',
         'current_list_unavailable' => 'This list is no longer available. Refresh the page or open another list.',
         'choice_pending' => 'Choose a record or cancel the selection before sending another message.',
         'action_choice_pending' => 'Answer or cancel the action question before starting another request.',
