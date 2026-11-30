@@ -24,10 +24,12 @@ On a standard edit or view page, the current record can be attached to the next 
 ## Review a create or edit draft
 
 1. Ask for a new record draft or state exactly what to change for an existing record.
-2. Check the proposed values in chat and select **Open review form**.
-3. In the native Filament form, edit the proposal and complete any required inputs. Nothing is written until you submit that form successfully.
+2. Check the proposed values. By default, select **Review draft** to open the native form.
+3. In the native Filament form, edit the proposal and complete any required inputs. In native mode, nothing is written until you submit that form successfully.
 
-Standard create and edit pages support eligible text inputs, textareas, numeric inputs, date/time inputs, toggles, HTML-mode rich text, and non-relationship single selects. Complete uploads, relationship selects, multi-selects, repeaters, JSON rich text, and other unsupported inputs in the form yourself. A resource with modal-only create or edit does not expose a standard form draft, though it may expose a separately configured native action for review.
+If your panel enables [execution from chat](chat-execution.md), an eligible draft offers **Confirm and save**. A registered price edit shows the current and proposed values plus approved product details. If the button is absent, use **Review draft**. Typing “yes” does not save.
+
+Standard create and edit pages support eligible text inputs, textareas, numeric inputs, date/time inputs, toggles, HTML-mode rich text, and non-relationship single selects. The assistant can stage [eligible uploads](attachments.md) and fill [configured relationships](configuration.md#resolve-a-named-relationship-in-a-native-draft) for native review. Complete other inputs in the form. A resource with modal-only create or edit does not expose a standard form draft, though it may expose a separately configured native action for review.
 
 Drafts expire after 30 minutes and are bound to the current session and target. If someone changed the record since the draft was prepared, reload the record and ask for a fresh draft.
 
@@ -35,7 +37,7 @@ Drafts expire after 30 minutes and are bound to the current session and target. 
 
 1. For a record action, identify the record. For a bulk action, check the exact rows in the resource's table before sending your message. The plugin supports up to 100 explicitly selected rows and never interprets “select all results” as a bulk target. A lower table limit can apply.
 2. Ask for the action. If multiple actions fit, choose the intended one or answer the clarification. Choosing an option does not confirm or execute it.
-3. Select **Review action**. Check the target and action details in Filament, complete any required inputs, then confirm or cancel using the native dialog.
+3. Use **Review action** for the native dialog. If the chat offers direct confirmation, review the exact action and target before clicking it. Supported deletions have a separate **Confirm deletion** button.
 
 The proposal uses the targets captured when you sent the request. If the records, selection, or permissions are no longer valid, prepare a fresh proposal. Like form drafts, proposals expire after 30 minutes and require the original session. If no action can be reviewed in chat, use the panel's normal workflow.
 

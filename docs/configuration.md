@@ -110,8 +110,36 @@ $assistant = FilamentAiAssistantPlugin::make()
 
 ## Optional integrations
 
+- [Execution from chat](chat-execution.md) explains direct confirmation and fallback.
+- [Attachments](attachments.md) covers upload eligibility and storage.
+- [Custom tools and role restrictions](custom-tools.md) covers trusted host handlers and per-role denials.
+
 | Method | Effect |
 | --- | --- |
 | `aggregatesFor($resource, fields: [...], categories: [...])` | Exposes numeric metrics and/or explicit categories. See [Reporting](reporting.md#configure-numeric-metrics-and-categories). |
 | `tokenBudget(daily: ..., monthly: ..., warnAtPercentage: 80)` | Replaces the panel's token-budget settings. See [Token budgets](operations.md#token-budgets). |
 | `withActivity($authorize, navigationGroup: ...)` | Enables recording and registers the **Assistant Activity** page with a separate authorizer. See [Activity](operations.md#assistant-activity). |
+
+## Resolve a named relationship in a native draft
+
+Opt in to each existing single `BelongsTo` Filament `Select` that the assistant can fill by name. The resolver returns an Eloquent builder for **exact** names, already narrowed to the application's allowed catalog and tenant. The field's native relationship query, disabled options, and the related model's `view` policy also have to allow the chosen value. No IDs from the model or new related records are accepted. Register a prerequisite before any field that depends on it.
+
+```php
+FilamentAiAssistantPlugin::make()
+    ->relationshipSelectionFor(ItemResource::class, 'category_id',
+        fn (string $name): Builder => Category::query()->where('name', $name))
+    ->relationshipSelectionFor(ItemResource::class, 'brand_id',
+        fn (string $name): Builder => Brand::query()->where('name', $name),
+        dependsOn: ['category_id'],
+    );
+```
+
+The corresponding `brand_id` Select should already filter its native options based on the category and validate that pair on save. For translated fields, match the supported locales by their JSON paths, grouped within the existing tenant/catalog scope. If the authorized results are ambiguous, the assistant must ask for clarification or direct the administrator to the native form. When changing a category on edit would affect a brand that is already selected, the assistant asks for the replacement or explicit clearing of the optional brand; it does not silently retain or discard it. Relationship drafts always use the native review form, not confirmed chat saves. Many-to-many fields, repeaters, and other custom controls remain in the native form.
+
+## Optional browser dictation
+
+Set `'browser_dictation' => true` in `config/filament-ai-assistant.php` and run `php artisan filament:assets` after updating the package. The default is disabled.
+
+Set `browser_dictation_locale` to `ar-YE` (Arabic, Yemen; default) or `ar-SA` (Arabic, Saudi Arabia). Unsupported setting values use the default. Open the chat and select the microphone beside **Send**. The first use in an open composer shows a short privacy notice with **Continue** before a microphone session starts. The browser may request microphone permission and send audio to its speech provider. Browser, device and language support vary. This feature uses the browser’s built-in recognition service and requires no package API key. The package receives no audio.
+
+While listening, tentative words appear inside the message frame and can change or disappear as the browser revises them. Each finalized phrase immediately joins the editable draft. You can keep typing and editing while you dictate. Press the microphone again to stop and receive any last final result. Sending, closing chat or navigating ends capture and drops tentative words. Only the editable draft is sent when you press **Send**. A phrase that exceeds the message limit leaves the existing draft intact.

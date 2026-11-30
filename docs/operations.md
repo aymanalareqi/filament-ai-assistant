@@ -62,11 +62,24 @@ Usage is counted from the Laravel AI SDK's reported totals, including usage alre
 
 A budget is a request admission limit, not a hard provider spending cap. A request already admitted can cross the threshold. Requests for the same budget scope use a cache lock so a second request does not start while that lock is held. The plugin also applies a separate request throttle, even when budgets are disabled.
 
+## Upgrade an existing installation
+
+After the target stable version appears on Packagist, replace any development branch constraint with the stable series. For example, for the 1.1 series:
+
+```sh
+composer require 'alareqi/filament-ai-assistant:^1.1'
+php artisan migrate
+php artisan filament:assets
+composer show alareqi/filament-ai-assistant
+```
+
+If a temporary path or VCS repository takes precedence over Packagist, remove that temporary override first. Commit the updated host lockfile and run the [host smoke test](installation.md#verify-your-panel). Check the [execution setting](chat-execution.md) in every intended panel.
+
 ## Upgrade and deploy
 
 1. Resolve the package version in the host and include the resulting lockfile in the deployment. Build from the same dependency set you tested.
 2. Run `php artisan migrate --force` as part of the production release. Apply migrations before exposing the updated launcher to users. The migrations are loaded by the package service provider.
-3. Run `php artisan filament:assets` in the host. The generated stylesheet is `public/css/alareqi/filament-ai-assistant/chat.css`. If assets are built separately, include the refreshed stylesheet in what you deploy.
+3. Run `php artisan filament:assets` in the host. The generated stylesheet is `public/css/alareqi/filament-ai-assistant/chat.css`. If assets are built separately, include the refreshed package CSS and JavaScript in what you deploy.
 4. Rebuild the host's configuration cache if necessary. If you published `config/filament-ai-assistant.php`, compare it against the package config after upgrades. A published `instructions` value overrides the newer packaged prompt and may omit new workflow guidance.
 5. Run the [host smoke test](installation.md#verify-your-panel) with a representative account. Check any configured actions, reports, activity, and budgets.
 

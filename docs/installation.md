@@ -12,7 +12,7 @@
 
 ## Install from Packagist
 
-Once the first stable release is available on Packagist, install it from your Laravel application's root directory.
+Install the stable package from your Laravel application's root directory. For a project using an old version or development branch, see [Upgrade an existing installation](operations.md#upgrade-an-existing-installation).
 
 ```sh
 composer require alareqi/filament-ai-assistant
@@ -27,7 +27,7 @@ php artisan migrate
 php artisan filament:assets
 ```
 
-This creates tables for conversations, messages, activity, and token usage. If you choose Laravel's database session or cache driver, set up the corresponding host application tables too.
+This creates tables for conversations, messages, activity, token usage, tool denials, and confirmation claims. If you choose Laravel's database session or cache driver, set up the corresponding host application tables too.
 
 Optionally publish the package configuration if you need to customize the defaults beyond environment variables and panel methods:
 
@@ -75,8 +75,9 @@ Alternatively, configure [a panel-specific authorizer](configuration.md#authoriz
 2. Ask **What can I manage here?**. Confirm a provider response and check that only intended resources appear. Test with a restricted user or tenant as well if your panel uses either.
 3. Open a standard resource list, ask to see its records, and compare the answer with records the user can view. Test any reporting metric against a known fixture or native report.
 4. Prepare a draft for a test record. Confirm chat did not change the record. Open the review form and confirm that native validation runs and only a deliberate save persists the changes.
-5. Start a **New chat**, then open **Chat history** and reopen the earlier conversation.
-6. If you enabled native actions, the activity page, or budgets, exercise each in a non-production panel with a representative user and test data.
+5. If you enabled [execution from chat](chat-execution.md), verify on a test record that no write happens before explicit confirmation and an ineligible change still goes to native review.
+6. Start a **New chat**, then open **Chat history** and reopen the earlier conversation.
+7. If you enabled native actions, the activity page, or budgets, exercise each in a non-production panel with a representative user and test data.
 
 If a step fails, see [Operations and troubleshooting](operations.md#troubleshooting).
 
