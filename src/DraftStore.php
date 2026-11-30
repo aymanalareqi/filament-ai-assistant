@@ -90,7 +90,8 @@ final class DraftStore
         if ($destinations !== []) {
             $drafts[$id]['attachment_scope'] = $plugin->chatScope();
         }
-        $integration = $this->saveIntegration($plugin, $resource);
+        $integration = $this->saveIntegration($plugin, $resource, $operation, $patch);
+        $numericReview = null;
         $input = null;
         if ($patch !== [] && $relationshipPatch === [] && $integration !== null && app($resource::getModel())->getConnection() === DB::connection()) {
             try {
@@ -99,7 +100,14 @@ final class DraftStore
                 // The native form lets the user complete missing or invalid inputs.
             }
             if ($input !== null) {
-                $drafts[$id]['confirmation'] = ['integration' => $integration, 'input' => $input, 'scope' => $plugin->chatScope()];
+                if ($integration === NativeNumericFieldSave::class) {
+                    $field = array_key_first($input);
+                    $numericReview = app(NativeNumericFieldSave::class)->review($page, $field);
+                    $preview[0]['label'] = $numericReview['changeLabel'];
+                    $preview[0]['current'] = $this->previewValue($record->getAttribute($field));
+                    $preview[0]['proposed'] = $this->previewValue($input[$field]);
+                }
+                $drafts[$id]['confirmation'] = ['integration' => $integration, 'input' => $input, 'scope' => $plugin->chatScope(), 'numeric_review' => $numericReview];
             }
         }
         session()->put('filament-ai-assistant.drafts', array_slice($drafts, -8, preserve_keys: true));
@@ -112,7 +120,8 @@ final class DraftStore
             ]),
             'label' => $resource::getModelLabel(),
             'fields' => [...$preview, ...$relationshipPreview],
-            ...($destinations ? ['upload_fields' => $destinations] : []),
+            ...($destinations && $numericReview === null ? ['upload_fields' => $destinations] : []),
+            ...($numericReview === null ? [] : ['numeric_review' => $numericReview]),
             ...($input === null ? [] : ['confirmed_input' => $integration === AutomaticNativeSave::class && $record !== null ? array_intersect_key($input, $patch) : $input, 'operation' => $operation, 'record_id' => $drafts[$id]['record']]),
         ];
     }
@@ -263,9 +272,12 @@ final class DraftStore
         return $draft;
     }
 
-    private function saveIntegration(FilamentAiAssistantPlugin $plugin, string $resource): ?string
+    private function saveIntegration(FilamentAiAssistantPlugin $plugin, string $resource, string $operation, array $patch): ?string
     {
+        $key = count($patch) === 1 && $operation === 'edit' ? array_key_first($patch) : null;
+
         return $plugin->confirmedSaveIntegration($resource)
+            ?? ($key !== null && $plugin->nativeNumericFieldEdit($resource, $key) !== null ? NativeNumericFieldSave::class : null)
             ?? ($plugin->usesAutomaticChatExecution() ? AutomaticNativeSave::class : null);
     }
 
@@ -302,7 +314,7 @@ final class DraftStore
             && $plugin->chatScope() === $confirmation['scope'], 403);
         $resource = $draft['resource'];
         abort_unless($this->resources->contains($resource)
-            && $this->saveIntegration($plugin, $resource) === $confirmation['integration'], 403);
+            && $this->saveIntegration($plugin, $resource, $draft['operation'], $draft['patch']) === $confirmation['integration'], 403);
         abort_unless($draft['expires'] > now()->timestamp, 410);
         abort_unless(app($resource::getModel())->getConnection() === DB::connection(), 409);
 
@@ -321,6 +333,9 @@ final class DraftStore
             $integration = app($confirmation['integration']);
             $input = $this->confirmationInput($page, $draft['patch'], $integration);
             abort_unless($input !== null && $input === $confirmation['input'], 409);
+            if ($integration instanceof NativeNumericFieldSave) {
+                abort_unless($integration->review($page, array_key_first($input)) === ($confirmation['numeric_review'] ?? null), 409);
+            }
             $this->activity->watch($page, $id, 'draft:'.$draft['operation'], $resource::getModelLabel(), $draft['record'] === null ? [] : [$draft['record']]);
             $integration->save($page, $input);
 

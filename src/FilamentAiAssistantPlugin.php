@@ -12,6 +12,7 @@ use Filament\View\PanelsRenderHook;
 use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Contracts\View\View;
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\Route;
 use UnitEnum;
@@ -98,6 +99,33 @@ final class FilamentAiAssistantPlugin implements Plugin
     {
         // Existing integrations were already explicitly opted in before the panel switch existed.
         return $this->chatExecutionSetting() === false ? null : ($this->confirmedSaves[$resource] ?? null);
+    }
+
+    private array $nativeNumericFieldEdits = [];
+
+    /**
+     * Opt a field into the host page’s existing partial-save lifecycle. The host must ensure
+     * omitted fields and relationships are preserved, and eligibility must be side-effect free.
+     *
+     * @param  class-string<resource>  $resource
+     * @param  Closure(Model): bool  $eligible
+     * @param  list<string>  $reviewFields
+     */
+    public function nativeNumericFieldEditFor(string $resource, string $field, Closure $eligible, array $reviewFields = [], int $integerDigits = 10): self
+    {
+        if (! preg_match('/^[a-z][a-z0-9_]*$/D', $field) || ResourceRegistry::isSensitiveField($field)
+            || $integerDigits < 1 || $integerDigits > 12 || count($reviewFields) > 24) {
+            throw new \InvalidArgumentException('Expected a safe top-level numeric field and a bounded review field list.');
+        }
+        $this->nativeNumericFieldEdits[$resource][$field] = compact('eligible', 'reviewFields', 'integerDigits');
+
+        return $this;
+    }
+
+    /** @internal */
+    public function nativeNumericFieldEdit(string $resource, string $field): ?array
+    {
+        return $this->usesAutomaticChatExecution() ? ($this->nativeNumericFieldEdits[$resource][$field] ?? null) : null;
     }
 
     private array $resourceRelationshipSelections = [];

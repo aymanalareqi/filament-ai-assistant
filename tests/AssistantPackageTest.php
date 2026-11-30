@@ -1368,6 +1368,55 @@ final class AssistantPackageTest extends TestCase
         $chat->call('clearChat')->assertForbidden();
     }
 
+    public function test_numeric_field_confirmation_uses_native_partial_save_and_does_not_expose_hidden_context(): void
+    {
+        $entry = $this->numericFieldFixture();
+        $chat = $this->numericFieldChat($entry, '1100')->assertSee('Confirm and save')
+            ->assertSee('Price (YER)')->assertSee('1000.00')->assertSee('1100.00')->assertDontSee('never-display-this');
+        $draft = $chat->get('draft');
+        $this->assertSame(['price' => '1100.00'], $draft['confirmed_input']);
+        $this->assertSame('Selected entry', $draft['numeric_review']['title']);
+        $this->assertSame('1000.00', $entry->fresh()->price);
+        $chat->call('confirmSave', $draft['id'])->assertHasNoErrors()->assertSee('Saved the confirmed input.');
+        $this->assertDatabaseHas('entries', ['id' => $entry->id, 'price' => 1100, 'name' => 'Selected entry', 'secret_code' => 'never-display-this']);
+        $this->assertDatabaseHas('filament_ai_assistant_confirmations', ['id' => $draft['id']]);
+    }
+
+    public function test_numeric_field_confirmation_falls_back_on_extra_precision_or_ineligible_record_and_rechecks_staleness(): void
+    {
+        $entry = $this->numericFieldFixture();
+        $this->numericFieldChat($entry, '1100.001')->assertSee('Review draft')->assertDontSee('Confirm and save');
+        $entry->update(['published' => true]);
+        $this->numericFieldChat($entry, '1100')->assertSee('Review draft')->assertDontSee('Confirm and save');
+        $entry->update(['published' => false]);
+        $chat = $this->numericFieldChat($entry, '1100')->assertSee('Confirm and save');
+        $entry->update(['name' => 'Concurrent change']);
+        $chat->call('confirmSave', $chat->get('draft.id'))->assertStatus(409);
+        $this->assertSame('1000.00', $entry->fresh()->price);
+    }
+
+    private function numericFieldFixture(): Entry
+    {
+        config(['assistant-test.numeric-field' => true]);
+        FilamentAiAssistantPlugin::current()->chatExecution()
+            ->nativeNumericFieldEditFor(EntryResource::class, 'price', fn (Entry $entry): bool => ! $entry->published, ['name', 'secret_code']);
+
+        return Entry::create(['name' => 'Selected entry', 'price' => 1000, 'secret_code' => 'never-display-this']);
+    }
+
+    private function numericFieldChat(Entry $entry, string $price)
+    {
+        AssistantAgent::fake([
+            new ToolCall('prepare', 'prepare_change', [
+                'resource' => 'entries', 'operation' => 'edit', 'record_id' => (string) $entry->id,
+                'changes' => [['field' => 'price', 'value' => $price]],
+            ]),
+            'Ready.',
+        ])->preventStrayPrompts();
+
+        return Livewire::test(AssistantChat::class)->set('message', 'Prepare the price change')->call('send')->assertHasNoErrors();
+    }
+
     public function test_automatic_stock_delete_runs_the_native_action_without_registration(): void
     {
         $plugin = FilamentAiAssistantPlugin::current();
@@ -2442,7 +2491,7 @@ final class Entry extends Model
         return $this->belongsTo(FixtureBrand::class);
     }
 
-    protected $casts = ['gallery' => 'array', 'search_reference_images' => 'array', 'documents' => 'array', 'translations' => 'array', 'published' => 'boolean'];
+    protected $casts = ['gallery' => 'array', 'search_reference_images' => 'array', 'documents' => 'array', 'translations' => 'array', 'published' => 'boolean', 'price' => 'decimal:2'];
 }
 
 final class FixtureCategory extends Model
@@ -2554,6 +2603,7 @@ final class EntryResource extends Resource
 
         return $schema->components([
             TextInput::make('name')->required()->maxLength(60),
+            ...(config('assistant-test.numeric-field') ? [TextInput::make('price')->numeric()->minValue(0)->label('Price (YER)')] : []),
             ...(config('assistant-test.relationships') ? [
                 Select::make('category_id')->relationship('category', 'name')->getOptionLabelFromRecordUsing(fn (FixtureCategory $record): string => $record->name['en'])->required(),
                 Select::make('brand_id')->relationship('brand', 'name', modifyQueryUsing: fn (Builder $query, Get $get): Builder => $query->where('category_id', $get('category_id'))->where('active', true))->getOptionLabelFromRecordUsing(fn (FixtureBrand $record): string => $record->name['en']),
