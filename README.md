@@ -101,6 +101,22 @@ $plugin->chatExecution()
 
 `chatExecution(false)` uses native review, even for registered integrations. Pass a closure returning a boolean to read a host-managed panel setting at runtime, or set `chat_execution` in the package configuration as the default across panels. Unset/null preserves already explicitly registered create/edit integrations for backward compatibility; it never enables new single-record action confirmations. Permissions, resource restrictions and tool denials are not changed by the switch. Use `php artisan migrate` to ensure the existing confirmations table is installed. On multi-worker deployments use a shared cache backend with atomic `add`, as for native action proposals.
 
+#### Confirm one numeric field on a complex edit form
+
+For a resource whose native edit page safely supports a partial update, opt in to one top-level decimal field without writing a separate adapter class:
+
+```php
+$plugin->chatExecution()->nativeNumericFieldEditFor(
+    ItemResource::class,
+    'price',
+    eligible: fn (Item $item): bool => ! $item->published && $item->sale_price === null,
+    reviewFields: ['name', 'published'],
+    integerDigits: 10,
+);
+```
+
+The eligibility predicate must be read-only and protect all application invariants. For a product with variants, for example, opt in only if the native partial update will preserve variants and relationships. The host must not depend on omitted form input or perform irreversible side effects before commit. Choose non-sensitive context fields explicitly; the card shows those unchanged values once, alongside the current and proposed price. Private and upload paths are not displayed. Only a stock numeric TextInput backed by a decimal cast is supported. Multiple edits, unsupported components and ineligible records return to native review. The package repeats the normal form validation, checks the record and reviewed values at confirmation, then invokes Filament's existing partial-save method; it does not write to the model directly. Existing custom save integrations still take precedence.
+
 #### Confirm a supported single-record action
 
 For a workflow not covered by automatic execution, register an exact discovered, allowed native action ID. The action must target one record, support native review and have no additional action form inputs. Implement `ConfirmedActionIntegration` in the host. Its side-effect-free `preview(Page $page, Model $record): ?string` describes the actual effect (for deletion, whether it can be restored and material consequences). Returning null falls back to native review. Its `execute(Page $page, Model $record): void` must call the same authorized domain service as the native action, including hooks, invariants and lifecycle work. Do not opt in when these cannot be shared. Throw on failure and defer external side effects until commit. Never register force delete or bulk operations as direct chat actions in this version.

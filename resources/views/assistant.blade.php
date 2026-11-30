@@ -366,6 +366,17 @@
                             <p class="fia-action-warning">{{ $draft['warning'] }}</p>
                         @endif
                     @else
+                        @if (isset($draft['numeric_review']))
+                            <p class="fia-action-warning" dir="auto">{{ $draft['numeric_review']['title'] }}</p>
+                            <dl class="fia-changes">
+                                @foreach ($draft['numeric_review']['fields'] as $field)
+                                    <div class="fia-change">
+                                        <dt>{{ $field['label'] }}</dt>
+                                        <dd><span dir="auto">{{ $field['value'] }}</span></dd>
+                                    </div>
+                                @endforeach
+                            </dl>
+                        @endif
                         <dl class="fia-changes">
                             @foreach ($draft['fields'] as $field)
                                 <div class="fia-change">
@@ -388,7 +399,9 @@
                         <a class="fia-review" href="{{ $draft['url'] }}">{{ __('filament-ai-assistant::assistant.actions.review') }}</a>
                     @elseif (isset($draft['confirmed_input']))
                         <p>{{ __('filament-ai-assistant::assistant.confirm_'.$draft['operation'], ['resource' => $draft['label'], 'id' => $draft['record_id']]) }}</p>
-                        <pre dir="auto">{{ json_encode($draft['confirmed_input'], JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR) }}</pre>
+                        @unless (isset($draft['numeric_review']))
+                            <pre dir="auto">{{ json_encode($draft['confirmed_input'], JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR) }}</pre>
+                        @endunless
                         <button type="button" class="fia-review" x-show="!choosingFiles && !hasFiles" wire:loading.attr="disabled" x-on:click="$dispatch('fia-stop-dictation')" wire:click="confirmSave('{{ $draft['id'] }}')">
                             {{ __('filament-ai-assistant::assistant.confirm_save') }}
                         </button>
