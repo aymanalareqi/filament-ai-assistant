@@ -1,6 +1,8 @@
 <?php
 
 return [
+    'direct_soft_delete' => 'This record will be moved to the trash.',
+    'direct_permanent_delete' => 'This record will be permanently deleted.',
     'discard_files' => 'Discard attachment draft',
     'attach_files' => 'Assign files to fields',
     'attachment_pending' => 'Wait for the attachment upload to finish, then review the draft.',

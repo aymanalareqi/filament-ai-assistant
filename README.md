@@ -80,7 +80,18 @@ On the page, select a role and check the tools it should be blocked from using. 
 
 ### Choose the panel's execution mode
 
-Native review is the default for a new panel. To permit reviewed chat execution, enable it on the panel and register only the specific workflows the host application can run equivalently:
+Native review is the default for a new panel. To permit reviewed chat execution without a class per ordinary resource:
+
+```php
+$plugin->discoverActions()->chatExecution();
+```
+
+`discoverActions()` makes allowed native action proposals available (or use the existing resource action allowlist); it never authorizes a write. `chatExecution()` lets the following eligible operations run after an explicit chat confirmation:
+
+- A stock single-record Filament delete in a table row or edit-page header with its normal confirmation. The assistant displays the record and whether deletion is permanent or uses the trash, then runs the native mounted action. Bulk, force, replaced handlers, altered confirmation modals, action input schemas and custom action callbacks use native review.
+- Standard Filament create/edit pages with a flat form of built-in text fields, textareas or toggles and compatible plain model attributes. The package checks the native form input and invokes Filament's create or save method. Custom page save overrides, transformations, uploads, relationships, nested forms, unsupported model casts and required input that cannot be validated safely use native review instead. On edit the chat displays the changed fields; unapproved fields must match the record.
+
+Explicit host integrations still take precedence and may decline to run, so existing resource-specific rules are not silently replaced. For example:
 
 ```php
 $plugin->chatExecution()
@@ -92,13 +103,13 @@ $plugin->chatExecution()
 
 #### Confirm a supported single-record action
 
-Register an exact discovered, allowed native action ID. The action must target one record, support native review and have no additional action form inputs. Implement `ConfirmedActionIntegration` in the host. Its side-effect-free `preview(Page $page, Model $record): ?string` describes the actual effect (for deletion, whether it can be restored and material consequences). Returning null falls back to native review. Its `execute(Page $page, Model $record): void` must call the same authorized domain service as the native action, including hooks, invariants and lifecycle work. Do not opt in when these cannot be shared. Throw on failure and defer external side effects until commit. Never register force delete or bulk operations as direct chat actions in this version.
+For a workflow not covered by automatic execution, register an exact discovered, allowed native action ID. The action must target one record, support native review and have no additional action form inputs. Implement `ConfirmedActionIntegration` in the host. Its side-effect-free `preview(Page $page, Model $record): ?string` describes the actual effect (for deletion, whether it can be restored and material consequences). Returning null falls back to native review. Its `execute(Page $page, Model $record): void` must call the same authorized domain service as the native action, including hooks, invariants and lifecycle work. Do not opt in when these cannot be shared. Throw on failure and defer external side effects until commit. Never register force delete or bulk operations as direct chat actions in this version.
 
 The card shows the action, exact record and consequences. A destructive action uses its own **Confirm deletion** control. A typed response or the model cannot trigger execution. The server rechecks the panel mode, role, record eligibility, permissions, version and exact displayed consequence. It locks the scoped record and uses a shared native/chat claim plus a durable transaction claim. A failed action rolls back and needs a fresh proposal, not an automatic retry. Once a write commits, chat shows an execution receipt and refreshes the matching open list. Activity logging uses the existing opt-in activity setting.
 
 ### Confirm a supported create or edit in chat
 
-The default **Open review form** flow uses the native Filament create/edit page. To enable **Confirm and save** for one resource, run `php artisan migrate` and register a host integration on that panel:
+The default **Open review form** flow uses the native Filament create/edit page. To override automatic behavior with a host-specific workflow, run `php artisan migrate` and register a host integration on that panel:
 
 ```php
 $plugin->confirmSavesFor(DeliveryZoneResource::class, DeliveryZoneChatSave::class);

@@ -1,6 +1,8 @@
 <?php
 
 return [
+    'direct_soft_delete' => 'سيُنقل هذا السجل إلى سلة المحذوفات.',
+    'direct_permanent_delete' => 'سيُحذف هذا السجل نهائيًا.',
     'discard_files' => 'إلغاء مسودة المرفقات',
     'attach_files' => 'إسناد الملفات إلى الحقول',
     'attachment_pending' => 'انتظر حتى يكتمل رفع الملفات، ثم راجع المسودة.',

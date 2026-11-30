@@ -5,12 +5,14 @@ namespace Alareqi\FilamentAiAssistant;
 use Filament\Actions\Action;
 use Filament\Actions\DeleteAction;
 use Filament\Actions\DeleteBulkAction;
+use Filament\Actions\ForceDeleteAction;
 use Filament\Facades\Filament;
 use Filament\Resources\Pages\EditRecord;
 use Filament\Resources\Pages\ListRecords;
 use Filament\Resources\Pages\Page;
 use Filament\Resources\Pages\ViewRecord;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\SoftDeletes;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
@@ -153,17 +155,27 @@ final class ActionProposalStore
         ];
     }
 
+    private function actionIntegration(FilamentAiAssistantPlugin $plugin, string $resource, string $key): ?array
+    {
+        return $plugin->confirmedActionIntegration($resource, $key)
+            ?? ($plugin->usesAutomaticChatExecution() && in_array($key, ['edit:delete', 'row:delete'], true)
+                ? ['class' => AutomaticNativeDelete::class, 'destructive' => true]
+                : null);
+    }
+
     private function directPreview(Page $page, string $key, Action $action, Model $record): ?array
     {
-        $registration = FilamentAiAssistantPlugin::current()->confirmedActionIntegration($page::getResource(), $key);
+        $registration = $this->actionIntegration(FilamentAiAssistantPlugin::current(), $page::getResource(), $key);
         if ($registration === null || ! $this->native->requiresRecord($this->native->surface($key))
             || $record->getConnection() !== DB::connection() || $page->mountedActionHasSchema($action)
-            || $action instanceof \Filament\Actions\ForceDeleteAction
+            || $action instanceof ForceDeleteAction
             || ($action instanceof DeleteAction && ! $registration['destructive'])) {
             return null;
         }
 
-        $effect = app($registration['class'])->preview($page, $record);
+        $effect = $registration['class'] === AutomaticNativeDelete::class
+            ? ($action instanceof DeleteAction ? app(AutomaticNativeDelete::class)->preview($action, $record) : null)
+            : app($registration['class'])->preview($page, $record);
         if ($effect === null || trim(strip_tags($effect)) === '' || mb_strlen($effect) > 500) {
             return null;
         }
@@ -184,7 +196,7 @@ final class ActionProposalStore
         $approved = $proposal['chat_confirmation'];
         abort_unless($this->resources->contains($resource) && $plugin->hasActionDiscovery($resource)
             && $destructive === $approved['registration']['destructive']
-            && $plugin->confirmedActionIntegration($resource, $key) === $approved['registration'], 403);
+            && $this->actionIntegration($plugin, $resource, $key) === $approved['registration'], 403);
         abort_unless($proposal['expires'] > now()->timestamp, 410);
         abort_unless(app($resource::getModel())->getConnection() === DB::connection(), 409);
         $claimed = false;
@@ -207,10 +219,14 @@ final class ActionProposalStore
                 (clone $claims)->where('expires', '<=', now()->timestamp)->delete();
                 abort_unless($claims->insertOrIgnore(['id' => $id, 'expires' => $proposal['expires']]), 409);
                 $this->activity->watch($page, $id, $key, $this->native->label($action), $proposal['ids']);
-                app($approved['registration']['class'])->execute($page, $record);
+                if ($approved['registration']['class'] === AutomaticNativeDelete::class) {
+                    app(AutomaticNativeDelete::class)->execute($page, $action, $record, $this->native->context($key, $record->getKey()));
+                } else {
+                    app($approved['registration']['class'])->execute($page, $record);
+                }
                 if ($action instanceof DeleteAction) {
                     $remaining = $record->fresh();
-                    abort_unless($remaining === null || (in_array(\Illuminate\Database\Eloquent\SoftDeletes::class, class_uses_recursive($remaining), true)
+                    abort_unless($remaining === null || (in_array(SoftDeletes::class, class_uses_recursive($remaining), true)
                         && $remaining->trashed()), 409);
                 }
 

@@ -90,7 +90,7 @@ final class DraftStore
         if ($destinations !== []) {
             $drafts[$id]['attachment_scope'] = $plugin->chatScope();
         }
-        $integration = $plugin->confirmedSaveIntegration($resource);
+        $integration = $this->saveIntegration($plugin, $resource);
         $input = null;
         if ($patch !== [] && $relationshipPatch === [] && $integration !== null && app($resource::getModel())->getConnection() === DB::connection()) {
             try {
@@ -113,7 +113,7 @@ final class DraftStore
             'label' => $resource::getModelLabel(),
             'fields' => [...$preview, ...$relationshipPreview],
             ...($destinations ? ['upload_fields' => $destinations] : []),
-            ...($input === null ? [] : ['confirmed_input' => $input, 'operation' => $operation, 'record_id' => $drafts[$id]['record']]),
+            ...($input === null ? [] : ['confirmed_input' => $integration === AutomaticNativeSave::class && $record !== null ? array_intersect_key($input, $patch) : $input, 'operation' => $operation, 'record_id' => $drafts[$id]['record']]),
         ];
     }
 
@@ -257,10 +257,16 @@ final class DraftStore
         abort_unless($draft && $plugin?->canUse() && ! $plugin->restrictsTool('prepare_change')
             && ($draft['attachment_scope'] ?? null) === $plugin->chatScope()
             && $draft['actor'] === $this->actor() && $draft['tenant'] === $this->tenant()
-            && $draft['panel'] === \Filament\Facades\Filament::getCurrentPanel()->getId()
+            && $draft['panel'] === Filament::getCurrentPanel()->getId()
             && $this->resources->contains($draft['resource']), 403);
 
         return $draft;
+    }
+
+    private function saveIntegration(FilamentAiAssistantPlugin $plugin, string $resource): ?string
+    {
+        return $plugin->confirmedSaveIntegration($resource)
+            ?? ($plugin->usesAutomaticChatExecution() ? AutomaticNativeSave::class : null);
     }
 
     private function confirmationInput(CreateRecord|EditRecord $page, array $patch, ConfirmedSaveIntegration $integration): ?array
@@ -296,7 +302,7 @@ final class DraftStore
             && $plugin->chatScope() === $confirmation['scope'], 403);
         $resource = $draft['resource'];
         abort_unless($this->resources->contains($resource)
-            && $plugin->confirmedSaveIntegration($resource) === $confirmation['integration'], 403);
+            && $this->saveIntegration($plugin, $resource) === $confirmation['integration'], 403);
         abort_unless($draft['expires'] > now()->timestamp, 410);
         abort_unless(app($resource::getModel())->getConnection() === DB::connection(), 409);
 
