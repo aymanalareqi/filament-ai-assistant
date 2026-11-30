@@ -6,13 +6,19 @@ use Alareqi\FilamentAiAssistant\ActionProposalStore;
 use Alareqi\FilamentAiAssistant\AssistantActivity;
 use Alareqi\FilamentAiAssistant\AssistantAgent;
 use Alareqi\FilamentAiAssistant\AssistantChat;
+use Alareqi\FilamentAiAssistant\AssistantTool;
+use Alareqi\FilamentAiAssistant\AttachmentTray;
+use Alareqi\FilamentAiAssistant\ConfirmedActionIntegration;
+use Alareqi\FilamentAiAssistant\ConfirmedSaveIntegration;
 use Alareqi\FilamentAiAssistant\ConversationStore;
 use Alareqi\FilamentAiAssistant\CurrentRecordContext;
+use Alareqi\FilamentAiAssistant\DraftAttachments;
 use Alareqi\FilamentAiAssistant\DraftStore;
 use Alareqi\FilamentAiAssistant\FilamentAiAssistantPlugin;
 use Alareqi\FilamentAiAssistant\FilamentAiAssistantServiceProvider;
 use Alareqi\FilamentAiAssistant\ResourceRegistry;
 use Alareqi\FilamentAiAssistant\TokenBudget;
+use Alareqi\FilamentAiAssistant\ToolRestrictionPage;
 use BladeUI\Heroicons\BladeHeroiconsServiceProvider;
 use BladeUI\Icons\BladeIconsServiceProvider;
 use Filament\Actions\Action;
@@ -23,26 +29,23 @@ use Filament\Actions\DeleteAction;
 use Filament\Actions\DeleteBulkAction;
 use Filament\Facades\Filament;
 use Filament\FilamentServiceProvider;
-use Filament\Forms\Components\TextInput;
-use Filament\Forms\Components\Select;
-use Filament\Schemas\Components\Utilities\Get;
-use Illuminate\Database\Eloquent\Builder;
-use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Filament\Forms\Components\FileUpload;
-use Illuminate\Http\UploadedFile;
-use Illuminate\Support\Facades\Storage;
-use Livewire\Features\SupportFileUploads\FileUploadConfiguration as TemporaryStorage;
-use Alareqi\FilamentAiAssistant\DraftAttachments;
+use Filament\Forms\Components\Select;
+use Filament\Forms\Components\TextInput;
 use Filament\Forms\FormsServiceProvider;
 use Filament\Infolists\InfolistsServiceProvider;
 use Filament\Notifications\NotificationsServiceProvider;
 use Filament\Panel;
 use Filament\PanelProvider;
 use Filament\QueryBuilder\QueryBuilderServiceProvider;
+use Filament\Resources\Events\RecordCreated;
+use Filament\Resources\Events\RecordUpdated;
 use Filament\Resources\Pages\CreateRecord;
 use Filament\Resources\Pages\EditRecord;
 use Filament\Resources\Pages\ListRecords;
+use Filament\Resources\Pages\Page;
 use Filament\Resources\Resource;
+use Filament\Schemas\Components\Utilities\Get;
 use Filament\Schemas\Schema;
 use Filament\Schemas\SchemasServiceProvider;
 use Filament\Support\SupportServiceProvider;
@@ -50,14 +53,19 @@ use Filament\Tables\Filters\TernaryFilter;
 use Filament\Tables\Table;
 use Filament\Tables\TablesServiceProvider;
 use Filament\Widgets\WidgetsServiceProvider;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Foundation\Auth\User;
+use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Schema as StorageSchema;
+use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\ValidationException;
 use Laravel\Ai\AiServiceProvider;
 use Laravel\Ai\Prompts\AgentPrompt;
@@ -66,11 +74,13 @@ use Laravel\Ai\Responses\Data\TextUsage;
 use Laravel\Ai\Responses\Data\ToolCall;
 use Laravel\Ai\Responses\TextResponse;
 use Laravel\Ai\Tools\Request as ToolRequest;
+use Livewire\Features\SupportFileUploads\FileUploadConfiguration as TemporaryStorage;
 use Livewire\Livewire;
 use Livewire\LivewireServiceProvider;
 use Orchestra\Testbench\TestCase;
 use PHPUnit\Framework\Attributes\DataProvider;
 use RyanChandler\BladeCaptureDirective\BladeCaptureDirectiveServiceProvider;
+use Symfony\Component\HttpKernel\Exception\HttpException;
 
 final class AssistantPackageTest extends TestCase
 {
@@ -268,9 +278,9 @@ final class AssistantPackageTest extends TestCase
     public function test_tool_denial_applies_to_chat_and_previously_exposed_handles(): void
     {
         $plugin = FilamentAiAssistantPlugin::current();
-        $tool = new \Alareqi\FilamentAiAssistant\AssistantTool('cutoff', 'Shipping cutoff', fn () => [], fn () => ['hour' => 12]);
+        $tool = new AssistantTool('cutoff', 'Shipping cutoff', fn () => [], fn () => ['hour' => 12]);
         $plugin->tool($tool, fn () => true)
-            ->tool(new \Alareqi\FilamentAiAssistant\AssistantTool('entry_info', 'Entry info', fn () => [], fn () => []), fn () => true, EntryResource::class)
+            ->tool(new AssistantTool('entry_info', 'Entry info', fn () => [], fn () => []), fn () => true, EntryResource::class)
             ->withToolRestrictions(fn () => ['staff'], fn () => ['staff'], fn () => true);
         AssistantAgent::fake(['Ready.'])->preventStrayPrompts();
         Livewire::test(AssistantChat::class)->set('message', 'Which tools?')->call('send')->assertHasNoErrors();
@@ -278,13 +288,13 @@ final class AssistantPackageTest extends TestCase
             $tools = collect($prompt->agent->tools())->keyBy(fn ($tool) => $tool->name());
             $this->assertFalse($tools->has('entry_info'));
             $this->assertSame('{"hour":12}', $tools['cutoff']->handle(new ToolRequest));
-            $page = Livewire::test(\Alareqi\FilamentAiAssistant\ToolRestrictionPage::class);
+            $page = Livewire::test(ToolRestrictionPage::class);
             $page->set('role', 'staff')->call('setDenied', 'cutoff', true)->assertHasNoErrors();
             $this->assertFalse(collect($prompt->agent->tools())->contains(fn ($tool) => $tool->name() === 'cutoff'));
             try {
                 $tools['cutoff']->handle(new ToolRequest);
                 $this->fail('A held tool must recheck role denials.');
-            } catch (\Symfony\Component\HttpKernel\Exception\HttpException $exception) {
+            } catch (HttpException $exception) {
                 $this->assertSame(403, $exception->getStatusCode());
             }
             Filament::setTenant(Entry::query()->create(['name' => 'tenant']));
@@ -299,13 +309,13 @@ final class AssistantPackageTest extends TestCase
     {
         $plugin = FilamentAiAssistantPlugin::current()->withToolRestrictions(fn () => ['staff'], fn () => ['staff'], fn () => true);
         $draft = app(DraftStore::class)->prepare('entries', 'create', null, [['field' => 'name', 'value' => 'Pending']]);
-        Livewire::test(\Alareqi\FilamentAiAssistant\ToolRestrictionPage::class)->set('role', 'staff')->call('setDenied', 'prepare_change', true);
+        Livewire::test(ToolRestrictionPage::class)->set('role', 'staff')->call('setDenied', 'prepare_change', true);
         Livewire::withQueryParams(['assistantDraft' => $draft['id']])->test(CreateEntry::class)->assertForbidden();
         $this->assertDatabaseCount('entries', 0);
         Filament::setCurrentPanel(Panel::make()->id('another')->plugin(FilamentAiAssistantPlugin::make()
             ->withToolRestrictions(fn () => ['staff'], fn () => ['staff'], fn () => false)));
         $this->assertFalse(FilamentAiAssistantPlugin::current()->restrictsTool('prepare_change'));
-        $this->assertFalse(\Alareqi\FilamentAiAssistant\ToolRestrictionPage::canAccess());
+        $this->assertFalse(ToolRestrictionPage::canAccess());
     }
 
     public function test_browser_dictation_is_opt_in_and_preserves_the_typed_composer(): void
@@ -1358,6 +1368,114 @@ final class AssistantPackageTest extends TestCase
         $chat->call('clearChat')->assertForbidden();
     }
 
+    public function test_automatic_stock_delete_runs_the_native_action_without_registration(): void
+    {
+        $plugin = FilamentAiAssistantPlugin::current();
+        $entry = Entry::create(['name' => 'Automatic delete']);
+        $other = Entry::create(['name' => 'Keep']);
+        $this->directDeleteChat($entry)->assertDontSee('Confirm deletion');
+        $plugin->chatExecution();
+        $chat = $this->directDeleteChat($entry)->assertSee('Confirm deletion')->assertSee('This record will be permanently deleted.');
+        $id = $chat->get('draft.id');
+        $this->assertModelExists($entry);
+        $this->assertDirectActionStatus($id, false, 403);
+        $chat->call('confirmChatAction', $id, true)->assertHasNoErrors()->assertSee('Completed Delete.');
+        $this->assertModelMissing($entry);
+        $this->assertModelExists($other);
+    }
+
+    public function test_automatic_native_row_delete_targets_the_reviewed_record(): void
+    {
+        FilamentAiAssistantPlugin::current()->chatExecution()->actionsFor(EntryResource::class, ['row:delete']);
+        config(['assistant-test.automatic-row-delete' => true]);
+        $entry = Entry::create(['name' => 'Reviewed row']);
+        $other = Entry::create(['name' => 'Other row']);
+        AssistantAgent::fake([
+            new ToolCall('prepare', 'prepare_action', ['resource' => 'entries', 'operation' => 'row:delete', 'record_id' => (string) $entry->id]),
+            'Ready.',
+        ])->preventStrayPrompts();
+        $chat = Livewire::test(AssistantChat::class)->set('message', 'Delete the reviewed row')->call('send')
+            ->assertSee('Confirm deletion');
+        $id = $chat->get('draft.id');
+        $chat->call('confirmChatAction', $id, true)->assertHasNoErrors()->assertSee('Completed Delete.');
+        $this->assertDirectActionStatus($id, true, 403);
+        $this->assertModelMissing($entry);
+        $this->assertModelExists($other);
+    }
+
+    public function test_automatic_save_rejects_stale_records_and_revoked_panel_mode(): void
+    {
+        $plugin = FilamentAiAssistantPlugin::current()->chatExecution();
+        config(['assistant-test.automatic-scalar-form' => true]);
+        $record = Entry::create(['name' => 'Original']);
+        $chat = $this->automaticSaveChat('Proposed', $record)->assertSee('Confirm and save');
+        $id = $chat->get('draft.id');
+        $plugin->chatExecution(false);
+        $chat->call('confirmSave', $id)->assertForbidden();
+        $plugin->chatExecution();
+        $chat = $this->automaticSaveChat('Proposed', $record)->assertSee('Confirm and save');
+        $record->update(['name' => 'Changed elsewhere']);
+        $chat->call('confirmSave', $chat->get('draft.id'))->assertStatus(409);
+        $this->assertSame('Changed elsewhere', $record->fresh()->name);
+    }
+
+    public function test_automatic_delete_falls_back_and_rechecks_a_custom_process(): void
+    {
+        FilamentAiAssistantPlugin::current()->chatExecution();
+        $entry = Entry::create(['name' => 'Do not delete']);
+        config(['assistant-test.automatic-custom-delete' => true]);
+        $this->directDeleteChat($entry)->assertDontSee('Confirm deletion');
+        config(['assistant-test.automatic-custom-delete' => false]);
+        $chat = $this->directDeleteChat($entry)->assertSee('Confirm deletion');
+        config(['assistant-test.automatic-custom-delete' => true]);
+        $this->assertDirectActionStatus($chat->get('draft.id'), true, 409);
+        $this->assertModelExists($entry);
+    }
+
+    public function test_automatic_stock_create_and_edit_use_native_save_without_registration(): void
+    {
+        FilamentAiAssistantPlugin::current()->chatExecution();
+        config(['assistant-test.automatic-scalar-form' => true]);
+        Event::fake([RecordCreated::class, RecordUpdated::class]);
+        $create = $this->automaticSaveChat('New test entry');
+        $create->assertSee('Confirm and save');
+        $this->assertDatabaseCount('entries', 0);
+        $create->call('confirmSave', $create->get('draft.id'))->assertHasNoErrors()->assertSee('Saved the confirmed input.');
+        $record = Entry::query()->sole();
+        $this->assertSame('New test entry', $record->name);
+        Event::assertDispatched(RecordCreated::class);
+
+        $edit = $this->automaticSaveChat('Edited test entry', $record);
+        $edit->assertSee('Confirm and save');
+        $this->assertSame('New test entry', $record->fresh()->name);
+        $edit->call('confirmSave', $edit->get('draft.id'))->assertHasNoErrors()->assertSee('Saved the confirmed input.');
+        $this->assertSame('Edited test entry', $record->fresh()->name);
+        Event::assertDispatched(RecordUpdated::class);
+    }
+
+    public function test_automatic_save_falls_back_for_sensitive_forms_and_invalid_input(): void
+    {
+        FilamentAiAssistantPlugin::current()->chatExecution();
+        $this->automaticSaveChat('Complex form')->assertSee('Review draft')->assertDontSee('Confirm and save');
+        config(['assistant-test.automatic-scalar-form' => true]);
+        $this->automaticSaveChat(str_repeat('a', 61))->assertSee('Review draft')->assertDontSee('Confirm and save');
+        $this->assertDatabaseCount('entries', 0);
+    }
+
+    private function automaticSaveChat(string $name, ?Entry $entry = null)
+    {
+        AssistantAgent::fake([
+            new ToolCall('prepare', 'prepare_change', [
+                'resource' => 'entries', 'operation' => $entry ? 'edit' : 'create',
+                'record_id' => $entry ? (string) $entry->id : null,
+                'changes' => [['field' => 'name', 'value' => $name]],
+            ]),
+            'Ready.',
+        ])->preventStrayPrompts();
+
+        return Livewire::test(AssistantChat::class)->set('message', 'Prepare the change')->call('send')->assertHasNoErrors();
+    }
+
     private function directDeleteChat(Entry $entry)
     {
         AssistantAgent::fake([
@@ -1392,7 +1510,7 @@ final class AssistantPackageTest extends TestCase
         try {
             app(ActionProposalStore::class)->confirmInChat($id, $destructive);
             $this->fail('Expected the direct action to be rejected.');
-        } catch (\Symfony\Component\HttpKernel\Exception\HttpException $error) {
+        } catch (HttpException $error) {
             $this->assertSame($status, $error->getStatusCode());
         }
     }
@@ -1433,7 +1551,7 @@ final class AssistantPackageTest extends TestCase
         try {
             app(ActionProposalStore::class)->confirmInChat($id, true);
             $this->fail('An attempted proposal must not execute twice.');
-        } catch (\Symfony\Component\HttpKernel\Exception\HttpException $error) {
+        } catch (HttpException $error) {
             $this->assertSame(409, $error->getStatusCode());
         }
         $this->assertModelExists($entry);
@@ -1512,7 +1630,7 @@ final class AssistantPackageTest extends TestCase
         try {
             app(DraftStore::class)->confirm($id);
             $this->fail('Replay must be rejected.');
-        } catch (\Symfony\Component\HttpKernel\Exception\HttpException $exception) {
+        } catch (HttpException $exception) {
             $this->assertSame(409, $exception->getStatusCode());
         }
         $this->assertDatabaseCount('entries', 1);
@@ -1596,7 +1714,7 @@ final class AssistantPackageTest extends TestCase
     public function test_attachment_tray_renders_one_review_button_and_keeps_the_plain_destination(): void
     {
         $draft = $this->uploadDraft();
-        $tray = Livewire::test(\Alareqi\FilamentAiAssistant\AttachmentTray::class, [
+        $tray = Livewire::test(AttachmentTray::class, [
             'draftId' => $draft['id'],
             'reviewUrl' => $draft['url'],
         ])->assertOk()->assertSee('Review draft')->assertDontSee('Review selected files in the form');
@@ -1610,7 +1728,7 @@ final class AssistantPackageTest extends TestCase
     {
         foreach (['consumed', 'expired'] as $reason) {
             $draft = $this->uploadDraft();
-            $tray = Livewire::test(\Alareqi\FilamentAiAssistant\AttachmentTray::class, ['draftId' => $draft['id'], 'reviewUrl' => $draft['url']])
+            $tray = Livewire::test(AttachmentTray::class, ['draftId' => $draft['id'], 'reviewUrl' => $draft['url']])
                 ->assertSeeHtml('data-assistant-upload="documents"');
             if ($reason === 'consumed') {
                 app(DraftStore::class)->attach($draft['id'], ['documents' => [UploadedFile::fake()->createWithContent('note.txt', 'Note')]]);
@@ -1647,7 +1765,7 @@ final class AssistantPackageTest extends TestCase
         try {
             app(DraftStore::class)->previewFile($id, 'main_image', basename($metadata['url']));
             $this->fail('A different tenant must not read this draft image.');
-        } catch (\Symfony\Component\HttpKernel\Exception\HttpException $exception) {
+        } catch (HttpException $exception) {
             $this->assertSame(403, $exception->getStatusCode());
         } finally {
             Filament::setTenant(null);
@@ -1818,7 +1936,7 @@ final class AssistantPackageTest extends TestCase
         try {
             app(DraftStore::class)->attach($draft['id'], $files['attachments']);
             $this->fail('Tenant mismatch must be denied');
-        } catch (\Symfony\Component\HttpKernel\Exception\HttpException $e) {
+        } catch (HttpException $e) {
             $this->assertSame(403, $e->getStatusCode());
         }
         Filament::setTenant(null);
@@ -2407,6 +2525,10 @@ final class EntryResource extends Resource
             ]);
         }
 
+        if (config('assistant-test.automatic-row-delete')) {
+            $table->recordActions([DeleteAction::make()]);
+        }
+
         return $table
             ->filters([
                 TernaryFilter::make('published')->label('Visibility'),
@@ -2424,6 +2546,10 @@ final class EntryResource extends Resource
     {
         if (config('assistant-test.native-form-failure')) {
             throw new \RuntimeException('Private fixture');
+        }
+
+        if (config('assistant-test.automatic-scalar-form')) {
+            return $schema->components([TextInput::make('name')->required()->maxLength(60)]);
         }
 
         return $schema->components([
@@ -2497,11 +2623,16 @@ final class EditEntry extends EditRecord
 
     protected function getHeaderActions(): array
     {
-        return [DeleteAction::make()];
+        $delete = DeleteAction::make();
+        if (config('assistant-test.automatic-custom-delete')) {
+            $delete->using(fn (): bool => false);
+        }
+
+        return [$delete];
     }
 }
 
-final class FixtureConfirmedSave implements \Alareqi\FilamentAiAssistant\ConfirmedSaveIntegration
+final class FixtureConfirmedSave implements ConfirmedSaveIntegration
 {
     public function preview(CreateRecord|EditRecord $page, array $patch): ?array
     {
@@ -2518,14 +2649,14 @@ final class FixtureConfirmedSave implements \Alareqi\FilamentAiAssistant\Confirm
     }
 }
 
-final class FixtureDirectDelete implements \Alareqi\FilamentAiAssistant\ConfirmedActionIntegration
+final class FixtureDirectDelete implements ConfirmedActionIntegration
 {
-    public function preview(\Filament\Resources\Pages\Page $page, Model $record): ?string
+    public function preview(Page $page, Model $record): ?string
     {
         return 'This entry will be permanently deleted.';
     }
 
-    public function execute(\Filament\Resources\Pages\Page $page, Model $record): void
+    public function execute(Page $page, Model $record): void
     {
         $record->delete();
         if (config('assistant-test.reject-direct-delete')) {

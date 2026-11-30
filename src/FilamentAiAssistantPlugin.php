@@ -13,6 +13,7 @@ use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Contracts\View\View;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Facades\Gate;
+use Illuminate\Support\Facades\Route;
 use UnitEnum;
 
 /**
@@ -46,6 +47,12 @@ final class FilamentAiAssistantPlugin implements Plugin
         return $this;
     }
 
+    /** @internal */
+    public function usesAutomaticChatExecution(): bool
+    {
+        return $this->chatExecutionSetting() === true;
+    }
+
     private function chatExecutionSetting(): ?bool
     {
         if ($this->chatExecution instanceof Closure) {
@@ -74,7 +81,7 @@ final class FilamentAiAssistantPlugin implements Plugin
         return $this->chatExecutionSetting() === true ? ($this->confirmedActions[$resource][$action] ?? null) : null;
     }
 
-    /** @var array<class-string<Resource>, class-string<ConfirmedSaveIntegration>> */
+    /** @var array<class-string<resource>, class-string<ConfirmedSaveIntegration>> */
     private array $confirmedSaves = [];
 
     public function confirmSavesFor(string $resource, string $integration): self
@@ -252,11 +259,11 @@ final class FilamentAiAssistantPlugin implements Plugin
     public function register(Panel $panel): void
     {
         $panel->authenticatedTenantRoutes(static function (): void {
-            \Illuminate\Support\Facades\Route::get('assistant-drafts/{draft}/preview/{field}/{token}', [DraftAttachmentController::class, 'preview'])
+            Route::get('assistant-drafts/{draft}/preview/{field}/{token}', [DraftAttachmentController::class, 'preview'])
                 ->whereUuid('draft')->where('field', '[a-z][a-z0-9_]*')->where('token', '[a-f0-9]{64}')->name('assistant-attachment-preview');
-            \Illuminate\Support\Facades\Route::post('assistant-drafts/{draft}/attachments', DraftAttachmentController::class)
+            Route::post('assistant-drafts/{draft}/attachments', DraftAttachmentController::class)
                 ->whereUuid('draft')->middleware('throttle:20,1')->block()->name('assistant-attachments');
-            \Illuminate\Support\Facades\Route::post('assistant-drafts/{draft}/discard-attachments', [DraftAttachmentController::class, 'discard'])
+            Route::post('assistant-drafts/{draft}/discard-attachments', [DraftAttachmentController::class, 'discard'])
                 ->whereUuid('draft')->middleware('throttle:20,1')->block()->name('assistant-discard-attachments');
         });
 
