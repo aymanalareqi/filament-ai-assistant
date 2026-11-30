@@ -15,6 +15,11 @@ use Livewire\Features\SupportFileUploads\TemporaryUploadedFile;
 
 final class DraftAttachments
 {
+    public static function isPreviewImage(string $mime): bool
+    {
+        return in_array($mime, ['image/png', 'image/jpeg', 'image/webp', 'image/gif', 'image/avif'], true);
+    }
+
     public function fields(Schema $form, bool $includeOccupied = false): array
     {
         $disk = TemporaryStorage::disk();
@@ -152,6 +157,8 @@ final class DraftAttachments
                 'multiple' => $field->isMultiple(),
                 'accept' => implode(',', $field->getAcceptedFileTypes() ?? []),
                 'visibility' => $field->getVisibility(),
+                'maxFiles' => $field->getMaxFiles(),
+                'maxSize' => $field->getMaxSize(),
             ];
         }
 

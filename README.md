@@ -118,9 +118,25 @@ The package fills a freshly mounted native form with the proposed patch and vali
 
 Only the human-facing button invokes confirmation. The server resolves the stored draft and rechecks its original user, panel, tenant, resource, operation, record, role restrictions and current policy. It locks an edited row, checks its version and validates the input again. A changed preview or record requires a fresh draft. A unique confirmation claim and the host save commit together on the default database connection. Use native review for workflows spanning connections or external systems. Successful repeat requests cannot save twice. Confirmation expires after 30 minutes; expired claim rows are removed during subsequent confirmations.
 
+### Resolve a named relationship in a native draft
+
+Opt in to each existing single `BelongsTo` Filament `Select` that the assistant can fill by name. The resolver returns an Eloquent builder for **exact** names, already narrowed to the application's allowed catalog and tenant. The field's native relationship query, disabled options, and the related model's `view` policy also have to allow the chosen value. No IDs from the model or new related records are accepted. Register a prerequisite before any field that depends on it.
+
+```php
+FilamentAiAssistantPlugin::make()
+    ->relationshipSelectionFor(ItemResource::class, 'category_id',
+        fn (string $name): Builder => Category::query()->where('name', $name))
+    ->relationshipSelectionFor(ItemResource::class, 'brand_id',
+        fn (string $name): Builder => Brand::query()->where('name', $name),
+        dependsOn: ['category_id'],
+    );
+```
+
+The corresponding `brand_id` Select should already filter its native options based on the category and validate that pair on save. For translated fields, match the supported locales by their JSON paths, grouped within the existing tenant/catalog scope. If the authorized results are ambiguous, the assistant must ask for clarification or direct the administrator to the native form. When changing a category on edit would affect a brand that is already selected, the assistant asks for the replacement or explicit clearing of the optional brand; it does not silently retain or discard it. Relationship drafts always use the native review form, not confirmed chat saves. Many-to-many fields, repeaters, and other custom controls remain in the native form.
+
 ### Assign chat attachments to native upload fields
 
-Ask the assistant to prepare a create or edit draft, including an upload-only draft. Expand **Assign files to fields** in the draft card. Each writable destination has its own file picker, labelled with the field and its visibility. Check the filenames, sizes and selection order, then choose **Review selected files in the form**. Filament opens the native form with the selected files. The user can review or reorder an enabled gallery there before clicking the native save button.
+Ask the assistant to prepare a create or edit draft, including an upload-only draft. Expand **Assign files to fields** in the draft card. Each eligible destination has a native Filament FileUpload control labelled with the field and its visibility. Drop files or browse, wait for the upload indicator to finish, check thumbnails and filenames, then choose **Review draft**. The same button opens the native form with the draft data and any files you assigned, or with just the draft data if no files were chosen. It does not navigate while an upload is pending or failed. Retry or remove a failed file before reviewing. The user can review or reorder an enabled gallery there before clicking the native save button.
 
 For example, an item form can declare:
 
@@ -139,7 +155,11 @@ FileUpload::make('documents')->multiple()->acceptedFileTypes(['application/pdf']
 
 Cast multiple-file attributes to arrays in the Eloquent model. Configure a private disk with a private root and `'visibility' => 'private'` for private destinations. Filament 5.12 explicitly sets public visibility for public fields and inherits the disk’s default on private writes. Configure Livewire’s temporary upload disk outside public web roots and public storage links, and run Laravel’s scheduler. There is no new migration. The package checks the assistant gate, prepare-change restriction, resource and record policy, field filter, and original panel, guard, actor and tenant scope. The multipart endpoint uses the panel’s authenticated tenant route group. Configure the panel with session and CSRF middleware as for other authenticated forms.
 
-The server stages at most ten files per submission, up to 12 MiB each, subject to PHP, web server, Livewire and native field limits. Exceptionally long filenames may exceed the temporary filesystem component limit. Filament validates the field's MIME, size and count rules both at handoff and on the native form. New gallery files follow existing paths in submitted order. Occupied single-file destinations must be changed directly on the native form. Uploaded bytes, filenames, storage paths and preview URLs never enter an assistant tool call. The chat shows local filename and size metadata; native previews use the field's usual visibility.
+The server stages at most ten files per submission, up to 12 MiB each, subject to PHP, web server, Livewire and native field limits. Exceptionally long filenames may exceed the temporary filesystem component limit. Filament validates the field's MIME, size and count rules both at handoff and on the native form. New gallery files follow existing paths in submitted order. Occupied single-file destinations must be changed directly on the native form. Uploaded bytes, filenames, storage paths and preview URLs never enter an assistant tool call. The tray uses Livewire temporary uploads for FilePond feedback. The browser then sends the selected original files in one CSRF-protected multipart POST. The server validates them against the mounted destination fields and creates the draft-owned temporary copies. Account for both transfers when setting request limits. Refresh Filament’s published assets after upgrading with `php artisan filament:assets`.
+
+On native review, staged PNG, JPEG, GIF, WebP and AVIF images have session-authorized, non-cacheable previews. Other allowed types show their filename and size. Their authorized URL returns a binary attachment with MIME sniffing disabled, including for HTML and SVG. Preview access rechecks the draft owner, panel, tenant, expiry, record and field authorization. The native Save action is still required for final storage. Livewire manages its ordinary temporary uploads; the assistant manages only its draft-owned copies.
+
+The assistant's form description reports visible, writable upload fields, without file contents or paths, and distinguishes uploads supported in the draft from uploads that must be completed during native review. This description does not enable new upload destinations.
 
 Only top-level stock writable FileUpload fields with native storage and randomized naming are eligible. Custom components, preserved/custom filenames, browser image editing, configured crop/resize, hidden or disabled fields, and sensitive field names stay in the native uploader. A checked-out record that changed or a draft older than 30 minutes requires a fresh draft. Attaching files replaces the proposal with a new native-review draft, including on resources that support confirmed chat saves. Text-only proposals retain their existing workflow.
 
@@ -166,3 +186,7 @@ Set `'browser_dictation' => true` in `config/filament-ai-assistant.php` and run 
 Set `browser_dictation_locale` to `ar-YE` (Arabic, Yemen; default) or `ar-SA` (Arabic, Saudi Arabia). Unsupported setting values use the default. Open the chat and select the microphone beside **Send**. The first use in an open composer shows a short privacy notice with **Continue** before a microphone session starts. The browser may request microphone permission and send audio to its speech provider. Browser, device and language support vary. This feature uses the browser’s built-in recognition service and requires no package API key. The package receives no audio.
 
 While listening, tentative words appear inside the message frame and can change or disappear as the browser revises them. Each finalized phrase immediately joins the editable draft. You can keep typing and editing while you dictate. Press the microphone again to stop and receive any last final result. Sending, closing chat or navigating ends capture and drops tentative words. Only the editable draft is sent when you press **Send**. A phrase that exceeds the message limit leaves the existing draft intact.
+
+### Test attachment previews in Chromium
+
+With the Composer development dependencies, Python Playwright and Chromium installed, run `python3 tests/browser/attachment_preview.py`. Set `PHP_BINARY` or `CHROMIUM_EXECUTABLE` when those executables are outside the defaults. The check starts a loopback Testbench host with a synthetic admin, SQLite database and fake AI responses. It selects a generated PNG in the chat’s Filament picker, follows the review redirect and verifies the native thumbnail’s filename and pixels and a generic document’s filename and binary response before Save.

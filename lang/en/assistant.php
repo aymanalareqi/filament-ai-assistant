@@ -3,7 +3,8 @@
 return [
     'discard_files' => 'Discard attachment draft',
     'attach_files' => 'Assign files to fields',
-    'review_files' => 'Review selected files in the form',
+    'attachment_pending' => 'Wait for the attachment upload to finish, then review the draft.',
+    'attachment_failed' => 'An attachment could not be uploaded. Retry it or remove it before reviewing the draft.',
     'attachment_invalid' => 'Use a supported destination and file count, or upload directly in the native form.',
 
     'dictation' => [
@@ -45,7 +46,7 @@ return [
     'draft_for' => 'Draft for :resource',
     'before' => 'Current',
     'after' => 'Proposed',
-    'review' => 'Open review form',
+    'review' => 'Review draft',
     'prepared' => 'I prepared a draft. Review the changes and save them in the resource form if they look right.',
     'message' => 'Your message',
     'placeholder' => 'Write a message…',
@@ -121,6 +122,9 @@ return [
         'busy' => 'The assistant is answering another message. Try again when it finishes.',
     ],
     'errors' => [
+        'relationship_unavailable' => 'No available exact match for :field. Check the name and its prerequisites or select it in the native form.',
+        'relationship_ambiguous' => 'More than one available match for :field. Ask for a more specific name or use the native form; do not choose automatically.',
+        'relationship_dependent' => 'Changing a prerequisite affects :field. Ask which name to use or whether to clear the value.',
         'current_list_unavailable' => 'This list is no longer available. Refresh the page or open another list.',
         'choice_pending' => 'Choose a record or cancel the selection before sending another message.',
         'action_choice_pending' => 'Answer or cancel the action question before starting another request.',
@@ -135,6 +139,11 @@ return [
         'message_required' => 'Write a message before sending.',
         'message_invalid' => 'Your message must be text.',
         'message_too_long' => 'Your message can be up to :max characters.',
+        'form_resource_not_found' => 'I couldn’t identify the requested resource. Choose a resource from the panel or specify its exact name.',
+        'form_resource_ambiguous' => 'More than one resource matches that name. Please specify which one you mean.',
+        'form_input_invalid' => 'I couldn’t prepare the form with those details. Check the selected resource, record, and fields.',
+        'form_unavailable' => 'The panel could not open or prepare this form right now. Try opening it directly.',
+        'form_access_denied' => 'The panel did not authorize access to this form.',
         'resource_unavailable' => 'This resource is not available to you.',
         'record_missing' => 'The record could not be found.',
         'search_term' => 'Provide a name, code, or record ID to search.',

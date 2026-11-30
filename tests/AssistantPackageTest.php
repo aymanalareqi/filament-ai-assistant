@@ -24,6 +24,10 @@ use Filament\Actions\DeleteBulkAction;
 use Filament\Facades\Filament;
 use Filament\FilamentServiceProvider;
 use Filament\Forms\Components\TextInput;
+use Filament\Forms\Components\Select;
+use Filament\Schemas\Components\Utilities\Get;
+use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Filament\Forms\Components\FileUpload;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Storage;
@@ -124,6 +128,8 @@ final class AssistantPackageTest extends TestCase
         StorageSchema::create('entries', function (Blueprint $table): void {
             $table->id();
             $table->string('name');
+            $table->unsignedBigInteger('category_id')->nullable();
+            $table->unsignedBigInteger('brand_id')->nullable();
             $table->string('code')->nullable();
             $table->json('translations')->nullable();
             $table->string('secret_code')->nullable();
@@ -136,10 +142,127 @@ final class AssistantPackageTest extends TestCase
             $table->boolean('published')->default(false);
         });
 
+        StorageSchema::create('fixture_categories', function (Blueprint $table): void {
+            $table->id();
+            $table->json('name');
+        });
+        StorageSchema::create('fixture_brands', function (Blueprint $table): void {
+            $table->id();
+            $table->json('name');
+            $table->unsignedBigInteger('category_id');
+            $table->boolean('active')->default(true);
+        });
         Gate::policy(Entry::class, EntryPolicy::class);
+        Gate::define('view', fn (FixtureUser $user, Model $record): bool => config('assistant-test.denied-brand') !== $record->getKey()
+            || ! $record instanceof FixtureBrand);
         $this->actingAs(FixtureUser::query()->create(['allowed' => true]));
         Filament::setCurrentPanel(Filament::getPanel('package-test'));
         Filament::bootCurrentPanel();
+    }
+
+    private function relationshipTools(): array
+    {
+        config(['assistant-test.relationships' => true, 'assistant-test.uploads' => true, 'assistant-test.reference-editor' => true]);
+        FilamentAiAssistantPlugin::current()
+            ->relationshipSelectionFor(EntryResource::class, 'category_id', fn (string $name): Builder => FixtureCategory::query()->where(fn (Builder $query) => $query->where('name->ar', $name)->orWhere('name->en', $name)))
+            ->relationshipSelectionFor(EntryResource::class, 'brand_id', fn (string $name): Builder => FixtureBrand::query()->where(fn (Builder $query) => $query->where('name->ar', $name)->orWhere('name->en', $name)), dependsOn: ['category_id'])
+            ->confirmSavesFor(EntryResource::class, FixtureConfirmedSave::class);
+
+        return collect(app(AssistantAgent::class)->tools())->keyBy(fn ($tool) => $tool->name())->all();
+    }
+
+    private function callFormTool(array $tools, string $tool, array $args = []): array
+    {
+        return json_decode($tools[$tool]->handle(new ToolRequest(['resource' => 'entries', 'operation' => 'create', ...$args])), true, flags: JSON_THROW_ON_ERROR);
+    }
+
+    public function test_form_tools_describe_upload_routes_and_stage_dependent_relationships_with_an_image(): void
+    {
+        Storage::fake('public');
+        Storage::fake('local');
+        config(['livewire.temporary_file_upload.disk' => 'local']);
+        $tools = $this->relationshipTools();
+        $categories = FixtureCategory::create(['name' => ['ar' => 'عطور', 'en' => 'Perfumes']]);
+        $other = FixtureCategory::create(['name' => ['ar' => 'بخور', 'en' => 'Incense']]);
+        FixtureBrand::create(['name' => ['ar' => 'ندى', 'en' => 'Nada'], 'category_id' => $other->id]);
+        $brand = FixtureBrand::create(['name' => ['ar' => 'ندى', 'en' => 'Nada'], 'category_id' => $categories->id]);
+
+        $fields = array_column($this->callFormTool($tools, 'describe_form')['fields'], null, 'key');
+        $this->assertSame('relationship_name', $fields['category_id']['type']);
+        $this->assertSame(['category_id'], $fields['brand_id']['depends_on']);
+        $this->assertSame('draft_attachments', $fields['main_image']['upload_via']);
+        $this->assertSame('draft_attachments', $fields['gallery']['upload_via']);
+        $this->assertSame('native_review_form', $fields['search_reference_images']['upload_via']);
+        $this->assertArrayNotHasKey('current', $fields['search_reference_images']);
+        $this->assertArrayNotHasKey('protected_upload', $fields);
+        $this->assertArrayNotHasKey('secret_code', $fields);
+
+        $this->assertTrue($this->callFormTool($tools, 'prepare_change', ['changes' => [
+            ['field' => 'brand_id', 'value' => 'Nada'],
+            ['field' => 'name', 'value' => 'عطر الندى'],
+            ['field' => 'category_id', 'value' => 'عطور'],
+        ]])['prepared']);
+        $drafts = session()->get('filament-ai-assistant.drafts');
+        $id = array_key_first($drafts);
+        $this->assertArrayNotHasKey('confirmation', $drafts[$id]);
+        $this->assertDatabaseCount('entries', 0);
+        $url = Filament::getCurrentPanel()->route('assistant-attachments', ['draft' => $id]);
+        $response = $this->post($url, ['attachments' => ['main_image' => [$this->png('cover.png')]]])->assertSessionHasNoErrors()->assertRedirect();
+        parse_str(parse_url($response->headers->get('Location'), PHP_URL_QUERY), $params);
+
+        $page = Livewire::withQueryParams($params)->test(CreateEntry::class);
+        $this->assertEquals($categories->id, $page->get('data.category_id'));
+        $this->assertEquals($brand->id, $page->get('data.brand_id'));
+        $this->assertSame('cover.png', array_values($page->get('data.main_image'))[0]->getClientOriginalName());
+        $this->assertDatabaseCount('entries', 0);
+        $page->call('create')->assertHasNoFormErrors();
+        $entry = Entry::sole();
+        $this->assertEquals($brand->id, $entry->brand_id);
+        $this->assertEquals($categories->id, $entry->category_id);
+        Storage::disk('public')->assertExists($entry->main_image);
+    }
+
+    public function test_relationship_names_require_an_authorized_unambiguous_native_match_and_do_not_accept_ids(): void
+    {
+        $tools = $this->relationshipTools();
+        $category = FixtureCategory::create(['name' => ['ar' => 'عطور', 'en' => 'Perfumes']]);
+        $data = ['name' => ['ar' => 'ندى', 'en' => 'Nada'], 'category_id' => $category->id];
+        $first = FixtureBrand::create($data);
+        $duplicate = FixtureBrand::create($data);
+        FixtureBrand::create([...$data, 'active' => false]);
+        $prepare = fn (string $name): array => $this->callFormTool($tools, 'prepare_change', ['changes' => [
+            ['field' => 'category_id', 'value' => 'Perfumes'], ['field' => 'brand_id', 'value' => $name],
+        ]]);
+
+        $this->assertSame('relationship_unavailable', $prepare((string) $first->id)['code']);
+        $this->assertSame('relationship_ambiguous', $prepare('ندى')['code']);
+        $this->assertSame([], session()->get('filament-ai-assistant.drafts', []));
+        config(['assistant-test.denied-brand' => $duplicate->id]);
+        $this->assertTrue($prepare('ندى')['prepared']);
+        $id = array_key_first(session()->get('filament-ai-assistant.drafts'));
+        config(['assistant-test.denied-brand' => $first->id]);
+        Livewire::withQueryParams(['assistantDraft' => $id])->test(CreateEntry::class)->assertStatus(409);
+        $this->assertDatabaseCount('entries', 0);
+    }
+
+    public function test_changing_category_on_edit_does_not_silently_keep_or_clear_a_brand(): void
+    {
+        $tools = $this->relationshipTools();
+        $category = FixtureCategory::create(['name' => ['en' => 'Perfumes']]);
+        $different = FixtureCategory::create(['name' => ['en' => 'Incense']]);
+        $brand = FixtureBrand::create(['name' => ['en' => 'Nada'], 'category_id' => $category->id]);
+        $entry = Entry::create(['name' => 'Existing', 'category_id' => $category->id, 'brand_id' => $brand->id]);
+        $prepare = fn (array $changes): array => $this->callFormTool($tools, 'prepare_change', [
+            'operation' => 'edit', 'record_id' => (string) $entry->id, 'changes' => $changes,
+        ]);
+        $change = ['field' => 'category_id', 'value' => 'Incense'];
+        $this->assertSame('relationship_dependent', $prepare([$change])['code']);
+        $this->assertSame('relationship_unavailable', $prepare([$change, ['field' => 'brand_id', 'value' => 'Nada']])['code']);
+        $this->assertTrue($prepare([$change, ['field' => 'brand_id', 'value' => null]])['prepared']);
+        $id = array_key_first(session()->get('filament-ai-assistant.drafts'));
+        Livewire::withQueryParams(['assistantDraft' => $id])->test(EditEntry::class, ['record' => $entry->getRouteKey()])
+            ->assertSet('data.category_id', (string) $different->id)->assertSet('data.brand_id', null);
+        $this->assertEquals($brand->id, $entry->fresh()->brand_id);
     }
 
     public function test_tool_denial_applies_to_chat_and_previously_exposed_handles(): void
@@ -662,6 +785,74 @@ final class AssistantPackageTest extends TestCase
         Livewire::test(AssistantChat::class)->assertSeeHtml('wire:stream="fia-progress"');
     }
 
+    public function test_wrong_form_resource_is_not_shown_as_a_permission_denial(): void
+    {
+        AssistantAgent::fake([
+            new ToolCall('describe', 'describe_form', ['resource' => 'products-not-an-id', 'operation' => 'create']),
+            'You do not have permission to create records.',
+        ])->preventStrayPrompts();
+
+        Livewire::test(AssistantChat::class)->set('message', 'Draft a new product')
+            ->call('send')->assertHasNoErrors()->assertSet('draft', null)
+            ->assertSee('I couldn’t identify the requested resource')
+            ->assertDontSee('You do not have permission to create records.');
+        $this->assertDatabaseCount('entries', 0);
+    }
+
+    public function test_form_tools_recover_with_the_authorized_canonical_resource(): void
+    {
+        $agent = new AssistantAgent(app(ResourceRegistry::class), app(DraftStore::class));
+        $tools = collect($agent->tools())->keyBy(fn ($tool) => $tool->name());
+        $bad = json_decode($tools['describe_form']->handle(new ToolRequest([
+            'resource' => 'products-not-an-id', 'operation' => 'create',
+        ])), true);
+        $this->assertSame('resource_not_found', $bad['code']);
+        $this->assertNotNull($agent->formIssue());
+
+        $catalog = json_decode($tools['list_resources']->handle(new ToolRequest), true);
+        $this->assertContains('entries', array_column($catalog, 'id'));
+        $good = json_decode($tools['prepare_change']->handle(new ToolRequest([
+            'resource' => 'entries', 'operation' => 'create', 'changes' => [['field' => 'name', 'value' => 'Preview only']],
+        ])), true);
+        $this->assertTrue($good['prepared']);
+        $this->assertNotNull($agent->draft());
+        $this->assertNull($agent->formIssue());
+        $this->assertDatabaseCount('entries', 0);
+    }
+
+    public function test_form_resource_resolution_does_not_guess_or_expose_filtered_resources(): void
+    {
+        config(['assistant-test.ambiguous-resource-name' => true]);
+        $agent = new AssistantAgent(app(ResourceRegistry::class), app(DraftStore::class), currentList: ['resource' => 'entries', 'label' => 'Entries']);
+        $tool = collect($agent->tools())->first(fn ($tool) => $tool->name() === 'describe_form');
+        $call = fn (array $args): array => json_decode($tool->handle(new ToolRequest(['operation' => 'create', ...$args])), true);
+
+        $result = $call(['resource' => ' ENTRY ']);
+        $this->assertSame('resource_ambiguous', $result['code']);
+        $this->assertSame(['entries', 'read-only-entries'], array_column($result['candidates'], 'id'));
+        $this->assertSame('resource_not_found', $call(['resource' => 'not-a-resource'])['code']);
+        $this->assertArrayHasKey('fields', $call([]));
+
+        FilamentAiAssistantPlugin::current()->allowResourceUsing(fn (string $resource) => $resource === EntryResource::class);
+        $this->assertArrayHasKey('fields', $call(['resource' => ' ENTRY ']));
+        $this->assertSame('resource_not_found', $call(['resource' => 'read-only-entries'])['code']);
+    }
+
+    public function test_form_tools_distinguish_policy_denial_from_form_error(): void
+    {
+        $agent = new AssistantAgent(app(ResourceRegistry::class), app(DraftStore::class));
+        $tool = collect($agent->tools())->first(fn ($tool) => $tool->name() === 'describe_form');
+        $call = fn (): array => json_decode($tool->handle(new ToolRequest(['resource' => 'entries', 'operation' => 'create'])), true);
+
+        config(['assistant-test.native-form-failure' => true]);
+        $this->assertSame('form_unavailable', $call()['code']);
+        $this->assertStringNotContainsString('Private fixture', $agent->formIssue());
+
+        Gate::before(fn ($user, string $ability) => $ability === 'create' ? false : null);
+        $this->assertSame('permission_denied', $call()['code']);
+        $this->assertNull($agent->draft());
+    }
+
     public function test_chat_prepares_a_draft_and_the_unmodified_native_page_validates_and_saves_it(): void
     {
         $entry = Entry::query()->create(['name' => 'Before', 'secret_code' => 'do-not-expose']);
@@ -681,7 +872,7 @@ final class AssistantPackageTest extends TestCase
             ->set('message', 'Rename Before to After')
             ->call('send')
             ->assertHasNoErrors()
-            ->assertSee('Open review form');
+            ->assertSee('Review draft');
 
         $draft = $chat->get('draft');
         $this->assertSame('Before', $entry->fresh()->name);
@@ -689,7 +880,7 @@ final class AssistantPackageTest extends TestCase
 
         Livewire::test(AssistantChat::class)
             ->assertSee('Rename Before to After')
-            ->assertSee('Open review form')
+            ->assertSee('Review draft')
             ->assertSetStrict('draft', $draft);
 
         Livewire::withQueryParams(['assistantDraft' => $this->draftId($draft)])
@@ -753,7 +944,7 @@ final class AssistantPackageTest extends TestCase
             ->call('chooseRecord', $choiceId, (string) $second->id)
             ->assertHasNoErrors()
             ->assertSet('recordChoice', null)
-            ->assertSee('Open review form')
+            ->assertSee('Review draft')
             ->assertSee('Selected Shared name B')
             ->assertSeeHtml('/entries/'.$second->id.'/edit?assistantDraft=');
 
@@ -1254,7 +1445,7 @@ final class AssistantPackageTest extends TestCase
     public function test_declined_integration_uses_the_native_form_and_rejects_chat_confirmation(): void
     {
         config(['assistant-test.native-only' => true]);
-        $chat = $this->confirmedDraftChat()->assertSee('Open review form')->assertDontSee('Confirm and save');
+        $chat = $this->confirmedDraftChat()->assertSee('Review draft')->assertDontSee('Confirm and save');
         $chat->call('confirmSave', $chat->get('draft.id'))->assertStatus(409);
         $this->assertDatabaseCount('entries', 0);
     }
@@ -1280,6 +1471,87 @@ final class AssistantPackageTest extends TestCase
     private function png(string $name): UploadedFile
     {
         return UploadedFile::fake()->createWithContent($name, base64_decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jIr8AAAAASUVORK5CYII='));
+    }
+
+    public function test_generic_review_file_is_an_authorized_binary_attachment(): void
+    {
+        $file = UploadedFile::fake()->createWithContent('notes.txt', 'Synthetic review document');
+        $page = $this->mountAttachmentReview(['documents' => [$file]]);
+        $field = collect($page->instance()->getSchema('form')->getFlatFields())->first(fn ($field) => $field->getName() === 'documents');
+        $page->call('callSchemaComponentMethod', $field->getKey(), 'getUploadedFiles', []);
+        $metadata = array_values($page->effects['returns'][0])[0];
+        $this->assertSame('notes.txt', $metadata['name']);
+        $this->assertSame('application/octet-stream', $metadata['type']);
+        $response = $this->get($metadata['url'])->assertOk()->assertHeader('Content-Type', 'application/octet-stream')
+            ->assertHeader('Content-Disposition', 'attachment')->assertHeader('X-Content-Type-Options', 'nosniff');
+        $this->assertSame($file->getContent(), $response->streamedContent());
+        $this->actingAs(FixtureUser::query()->create(['allowed' => true]));
+        $this->get($metadata['url'])->assertForbidden();
+        $this->assertDatabaseCount('entries', 0);
+    }
+
+    public function test_attachment_tray_renders_one_review_button_and_keeps_the_plain_destination(): void
+    {
+        $draft = $this->uploadDraft();
+        $tray = Livewire::test(\Alareqi\FilamentAiAssistant\AttachmentTray::class, [
+            'draftId' => $draft['id'],
+            'reviewUrl' => $draft['url'],
+        ])->assertOk()->assertSee('Review draft')->assertDontSee('Review selected files in the form');
+        $this->assertSame(1, substr_count($tray->html(), 'class="fia-review"'));
+        $tray->assertSeeHtml('data-review-url="'.e($draft['url']).'"');
+        $tray->assertSeeHtml('x-bind:disabled=');
+        $this->assertDatabaseCount('entries', 0);
+    }
+
+    public function test_stale_tray_refresh_is_empty_after_handoff_or_expiry(): void
+    {
+        foreach (['consumed', 'expired'] as $reason) {
+            $draft = $this->uploadDraft();
+            $tray = Livewire::test(\Alareqi\FilamentAiAssistant\AttachmentTray::class, ['draftId' => $draft['id'], 'reviewUrl' => $draft['url']])
+                ->assertSeeHtml('data-assistant-upload="documents"');
+            if ($reason === 'consumed') {
+                app(DraftStore::class)->attach($draft['id'], ['documents' => [UploadedFile::fake()->createWithContent('note.txt', 'Note')]]);
+                session()->save();
+            } else {
+                $this->travel(31)->minutes();
+            }
+            $tray->call('$refresh')->assertOk()->assertDontSeeHtml('data-assistant-upload="documents"');
+        }
+    }
+
+    public function test_filepond_initial_metadata_loads_the_owned_preview_without_saving(): void
+    {
+        $png = $this->png('cover.png');
+        $page = $this->mountAttachmentReview(['main_image' => [$png]]);
+        $field = collect($page->instance()->getSchema('form')->getFlatFields())->first(fn ($field) => $field->getName() === 'main_image');
+        $page->call('callSchemaComponentMethod', $field->getKey(), 'getUploadedFiles', []);
+        $metadata = array_values($page->effects['returns'][0])[0];
+        $this->assertSame('cover.png', $metadata['name']);
+        $this->assertSame('image/png', $metadata['type']);
+        $response = $this->get($metadata['url'])->assertOk()->assertHeader('Content-Type', 'image/png')
+            ->assertHeader('X-Content-Type-Options', 'nosniff');
+        $this->assertStringContainsString('no-store', $response->headers->get('Cache-Control'));
+        $this->assertSame($png->getContent(), $response->streamedContent());
+        $this->assertDatabaseCount('entries', 0);
+        $this->assertSame([], Storage::disk('public')->allFiles());
+
+        $actor = Filament::auth()->user();
+        $this->actingAs(FixtureUser::query()->create(['allowed' => true]));
+        $this->get($metadata['url'])->assertForbidden();
+        $this->actingAs($actor);
+        $id = session()->get('filament-ai-assistant.reviews.'.$page->instance()->getId().'.id');
+        Filament::setTenant(new Entry(['name' => 'Other workspace']));
+        try {
+            app(DraftStore::class)->previewFile($id, 'main_image', basename($metadata['url']));
+            $this->fail('A different tenant must not read this draft image.');
+        } catch (\Symfony\Component\HttpKernel\Exception\HttpException $exception) {
+            $this->assertSame(403, $exception->getStatusCode());
+        } finally {
+            Filament::setTenant(null);
+        }
+        $this->post(Filament::getCurrentPanel()->route('assistant-discard-attachments', ['draft' => $id]))->assertRedirect();
+        $this->get($metadata['url'])->assertForbidden();
+        $this->assertSame([], TemporaryStorage::storage()->files(TemporaryStorage::directory()));
     }
 
     public function test_chat_uploads_handoff_to_the_native_form_and_store_in_destination_order(): void
@@ -1939,7 +2211,35 @@ final class Entry extends Model
 
     protected $guarded = [];
 
+    public function category(): BelongsTo
+    {
+        return $this->belongsTo(FixtureCategory::class);
+    }
+
+    public function brand(): BelongsTo
+    {
+        return $this->belongsTo(FixtureBrand::class);
+    }
+
     protected $casts = ['gallery' => 'array', 'search_reference_images' => 'array', 'documents' => 'array', 'translations' => 'array', 'published' => 'boolean'];
+}
+
+final class FixtureCategory extends Model
+{
+    public $timestamps = false;
+
+    protected $guarded = [];
+
+    protected $casts = ['name' => 'array'];
+}
+
+final class FixtureBrand extends Model
+{
+    public $timestamps = false;
+
+    protected $guarded = [];
+
+    protected $casts = ['name' => 'array'];
 }
 
 final class EntryPolicy
@@ -2019,13 +2319,21 @@ final class EntryResource extends Resource
 
     public static function form(Schema $schema): Schema
     {
+        if (config('assistant-test.native-form-failure')) {
+            throw new \RuntimeException('Private fixture');
+        }
+
         return $schema->components([
             TextInput::make('name')->required()->maxLength(60),
+            ...(config('assistant-test.relationships') ? [
+                Select::make('category_id')->relationship('category', 'name')->getOptionLabelFromRecordUsing(fn (FixtureCategory $record): string => $record->name['en'])->required(),
+                Select::make('brand_id')->relationship('brand', 'name', modifyQueryUsing: fn (Builder $query, Get $get): Builder => $query->where('category_id', $get('category_id'))->where('active', true))->getOptionLabelFromRecordUsing(fn (FixtureBrand $record): string => $record->name['en']),
+            ] : []),
             ...(config('assistant-test.uploads') ? [
                 FileUpload::make('main_image')->image()->disk('public')->directory('covers')->visibility('public'),
                 FileUpload::make('gallery')->image()->multiple()->reorderable()->maxFiles(2)->disk('public')->directory('gallery')->visibility('public'),
                 FileUpload::make('documents')->acceptedFileTypes(['text/plain'])->multiple()->maxFiles(2)->disk('local')->directory('documents')->visibility('private'),
-                FileUpload::make('search_reference_images')->image()->multiple()->disk('local')->directory('references')->visibility('private'),
+                FileUpload::make('search_reference_images')->image()->multiple()->disk('local')->directory('references')->visibility('private')->imageEditor((bool) config('assistant-test.reference-editor')),
                 FileUpload::make('protected_upload')->disabled(),
                 FileUpload::make('renamed_upload')->getUploadedFileNameForStorageUsing(fn () => 'fixed.png'),
             ] : []),
@@ -2050,6 +2358,11 @@ final class ReadOnlyEntryResource extends Resource
     protected static ?string $slug = 'read-only-entries';
 
     protected static ?string $model = Entry::class;
+
+    public static function getModelLabel(): string
+    {
+        return config('assistant-test.ambiguous-resource-name') ? 'entry' : parent::getModelLabel();
+    }
 }
 
 final class ListEntries extends ListRecords

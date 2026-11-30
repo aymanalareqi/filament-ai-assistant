@@ -3,8 +3,10 @@
 namespace Alareqi\FilamentAiAssistant;
 
 use Closure;
+use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Contracts\JsonSchema\JsonSchema;
 use Illuminate\Support\Facades\Config;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Validation\ValidationException;
 use Laravel\Ai\Attributes\MaxSteps;
 use Laravel\Ai\Attributes\MaxTokens;
@@ -15,6 +17,8 @@ use Laravel\Ai\Messages\AssistantMessage;
 use Laravel\Ai\Messages\UserMessage;
 use Laravel\Ai\Promptable;
 use Laravel\Ai\Tools\Request;
+use Symfony\Component\HttpKernel\Exception\HttpExceptionInterface;
+use Throwable;
 
 #[MaxSteps(6)]
 #[MaxTokens(1600)]
@@ -41,6 +45,8 @@ final class AssistantAgent implements Agent, Conversational, HasTools
     /** @var (Closure(int): void)|null */
     private ?Closure $recordTokens = null;
 
+    private ?string $formIssue = null;
+
     /**
      * @param  list<array{role: string, text: string}>  $history
      * @param  array{resource: string, record_id: string, resource_label: string, record_label: string, can_edit: bool}|null  $currentRecord
@@ -60,6 +66,11 @@ final class AssistantAgent implements Agent, Conversational, HasTools
         private ?Closure $onProgress = null,
         private ?array $actionTarget = null,
     ) {}
+
+    public function formIssue(): ?string
+    {
+        return $this->formIssue;
+    }
 
     public function instructions(): string
     {
@@ -216,18 +227,19 @@ final class AssistantAgent implements Agent, Conversational, HasTools
                     };
                 },
             ),
-            new AssistantTool('describe_form', 'Describe fields and current values for the native Filament create or edit form. Omitted fields are not supported by this assistant.',
+            new AssistantTool('describe_form', 'Describe fields and current values for a native Filament form. Use a canonical resource ID from list_resources or the current page context. On resource_not_found, discover the correct ID with list_resources and retry; on resource_ambiguous, ask which resource the user means. Report lack of permission only for permission_denied. For file_upload, state upload_via accurately: draft_attachments means the draft attachment picker; native_review_form means the field exists and is completed after opening Review draft. Do not infer absence or lack of permission from omission.',
                 fn (JsonSchema $schema): array => $this->targetSchema($schema),
-                function (Request $request): array {
+                fn (Request $request): array => $this->runFormTool(function () use ($request): array {
                     $args = $request->validate($this->targetRules());
+                    $id = $this->formResourceId($args['resource'] ?? null);
                     $this->reportProgress('checking_form');
-                    $resource = $this->resources->resource($args['resource']);
+                    $resource = $this->resources->resource($id);
                     $context = $this->resources->form($resource, $args['operation'], $args['record_id'] ?? null);
 
                     return ['fields' => $this->resources->describe($context['form'])];
-                },
+                }),
             ),
-            new AssistantTool('prepare_change', 'Prepare a draft for admin review. Does not save any record. For an upload-only request send an empty changes list so the user can choose files and destinations. Send selected field values as strings or null. Use true or false as strings for toggles.',
+            new AssistantTool('prepare_change', 'Prepare a draft for admin review. Does not save any record. Use a canonical resource ID from list_resources or the current page context. On resource_not_found, discover the correct ID with list_resources and retry; on resource_ambiguous, ask which resource the user means. Report lack of permission only for permission_denied. For an upload-only request send an empty changes list so the user can choose files and destinations. Send selected field values as strings or null. Use true or false as strings for toggles. For relationship_name fields pass the exact related name given by the user, never a guessed ID. On relationship_ambiguous or relationship_dependent, ask for clarification or direct the user to the native form; never select an arbitrary match. Do not pass file_upload fields in changes.',
                 fn (JsonSchema $schema): array => [
                     ...$this->targetSchema($schema),
                     'changes' => $schema->array()->items($schema->object([
@@ -235,7 +247,7 @@ final class AssistantAgent implements Agent, Conversational, HasTools
                         'value' => $schema->string()->nullable()->required(),
                     ]))->required(),
                 ],
-                function (Request $request): array {
+                fn (Request $request): array => $this->runFormTool(function () use ($request): array {
                     if ($this->draft !== null) {
                         return ['prepared' => true];
                     }
@@ -252,15 +264,16 @@ final class AssistantAgent implements Agent, Conversational, HasTools
                         throw ValidationException::withMessages(['operation' => __('filament-ai-assistant::assistant.errors.action_choice_target')]);
                     }
 
-                    if ($this->waitsForChoice($args['resource'], $args['operation'] === 'edit' ? $args['record_id'] : null)) {
+                    $id = $this->formResourceId($args['resource'] ?? null);
+                    if ($this->waitsForChoice($id, $args['operation'] === 'edit' ? $args['record_id'] : null)) {
                         return ['waiting_for_user' => true];
                     }
 
                     $this->reportProgress('preparing_draft');
-                    $this->draft = $this->drafts->prepare($args['resource'], $args['operation'], $args['record_id'] ?? null, $args['changes']);
+                    $this->draft = $this->drafts->prepare($id, $args['operation'], $args['record_id'] ?? null, $args['changes']);
 
                     return ['prepared' => true, 'fields' => array_column($this->draft['fields'], 'label')];
-                },
+                }),
             ),
             new AssistantTool('table_selection', 'Get the rows checked in the current resource table when this message was sent. Ask the admin to check specific rows if there is no selection.',
                 fn (JsonSchema $schema): array => [],
@@ -537,10 +550,57 @@ final class AssistantAgent implements Agent, Conversational, HasTools
         return $recordId !== null && ! $matchesExactRecord && $this->offerRecordChoice($resource);
     }
 
+    private function currentFormResource(): ?string
+    {
+        return $this->currentRecord['resource'] ?? $this->currentList['resource'] ?? null;
+    }
+
+    private function formResourceId(?string $input): string
+    {
+        return $this->resources->resolveFormResourceId($input ?? $this->currentFormResource() ?? '');
+    }
+
+    private function runFormTool(Closure $execute): array
+    {
+        try {
+            $result = $execute();
+            $this->formIssue = null;
+
+            return $result;
+        } catch (FormTargetException $error) {
+            $this->formIssue = $error->getMessage();
+
+            return [
+                'error' => $this->formIssue,
+                'code' => $error->reason,
+                ...($error->candidates === [] ? [] : ['candidates' => $error->candidates]),
+            ];
+        } catch (ValidationException $error) {
+            $this->formIssue = __('filament-ai-assistant::assistant.errors.form_input_invalid');
+
+            return ['error' => $error->getMessage(), 'code' => 'form_input_invalid'];
+        } catch (Throwable $error) {
+            $denied = ($error instanceof AuthorizationException && (! $error->hasStatus() || $error->status() === 403))
+                || ($error instanceof HttpExceptionInterface && $error->getStatusCode() === 403);
+            if (! $denied) {
+                Log::warning('Filament AI assistant could not open or stage a form.', ['exception_type' => $error::class]);
+            }
+            $this->formIssue = __('filament-ai-assistant::assistant.errors.'.($denied ? 'form_access_denied' : 'form_unavailable'));
+
+            return ['error' => $this->formIssue, 'code' => $denied ? 'permission_denied' : 'form_unavailable'];
+        }
+    }
+
     private function targetSchema(JsonSchema $schema): array
     {
+        $resource = $schema->string()->description('Exact ID returned by list_resources. Omit only to use the verified current page resource.');
+        $ids = $this->resources->formResourceIds();
+        if ($ids !== []) {
+            $resource = $resource->enum($ids);
+        }
+
         return [
-            'resource' => $schema->string()->required(),
+            'resource' => $this->currentFormResource() === null ? $resource->required() : $resource,
             'operation' => $schema->string()->enum(['create', 'edit'])->required(),
             'record_id' => $schema->string()->description('The exact ID returned by current_record or search_records for an edit. Omit for a create.'),
         ];
@@ -549,7 +609,7 @@ final class AssistantAgent implements Agent, Conversational, HasTools
     private function targetRules(): array
     {
         return [
-            'resource' => 'required|string|max:150',
+            'resource' => ($this->currentFormResource() === null ? 'required' : 'sometimes|required').'|string|max:150',
             'operation' => 'required|in:create,edit',
             'record_id' => 'required_if:operation,edit|nullable|string|max:100',
         ];

@@ -52,6 +52,30 @@ final class FilamentAiAssistantPlugin implements Plugin
         return $this->confirmedSaves[$resource] ?? null;
     }
 
+    private array $resourceRelationshipSelections = [];
+
+    /**
+     * Register an exact-name Eloquent query for a single native BelongsTo field.
+     * Register prerequisite fields first. The query must preserve application and tenant scope.
+     */
+    public function relationshipSelectionFor(string $resource, string $field, Closure $query, array $dependsOn = []): self
+    {
+        $registered = $this->resourceRelationshipSelections[$resource] ?? [];
+        if (! preg_match('/^[a-z][a-z0-9_]*$/D', $field) || isset($registered[$field])
+            || array_diff($dependsOn, array_keys($registered))) {
+            throw new \InvalidArgumentException('Register relationship fields once, after all their prerequisites.');
+        }
+        $this->resourceRelationshipSelections[$resource][$field] = ['query' => $query, 'depends_on' => $dependsOn];
+
+        return $this;
+    }
+
+    /** @internal */
+    public function relationshipSelections(string $resource): array
+    {
+        return $this->resourceRelationshipSelections[$resource] ?? [];
+    }
+
     private array $tools = [];
 
     private ?Closure $roleOptions = null;
@@ -187,6 +211,8 @@ final class FilamentAiAssistantPlugin implements Plugin
     public function register(Panel $panel): void
     {
         $panel->authenticatedTenantRoutes(static function (): void {
+            \Illuminate\Support\Facades\Route::get('assistant-drafts/{draft}/preview/{field}/{token}', [DraftAttachmentController::class, 'preview'])
+                ->whereUuid('draft')->where('field', '[a-z][a-z0-9_]*')->where('token', '[a-f0-9]{64}')->name('assistant-attachment-preview');
             \Illuminate\Support\Facades\Route::post('assistant-drafts/{draft}/attachments', DraftAttachmentController::class)
                 ->whereUuid('draft')->middleware('throttle:20,1')->block()->name('assistant-attachments');
             \Illuminate\Support\Facades\Route::post('assistant-drafts/{draft}/discard-attachments', [DraftAttachmentController::class, 'discard'])

@@ -77,3 +77,7 @@ Repeat with `"operation": "avg"` and identical constraints for averages. See [nu
 | Aggregate constraints | Up to eight distinct category filters and 16 values per filter. Up to 12 conditions. |
 
 For configuration, storage, and review guarantees, see [Operations and troubleshooting](operations.md).
+
+## Resource selection for draft tools
+
+The form tools use canonical IDs from the current panel's authorized resource catalog. If the assistant is already on a resource page, it can use that verified resource when the request does not name another. The server accepts an exact accessible ID or an unambiguous exact label (ignoring case and extra spaces), but never guesses among several resources. An unknown ID is not a permission denial: rediscover the resource from the catalog and retry when the target is clear, or specify the exact resource. Form errors, unsupported operations, and actual permission denials are reported separately. The panel, resource, and record authorization checks still apply.

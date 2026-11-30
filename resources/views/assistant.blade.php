@@ -336,7 +336,9 @@
 
             @if ($draft)
                 @php($isAction = ($draft['kind'] ?? null) === 'action')
-                <div class="fia-draft" x-data="{ choosingFiles: false }">
+                <div class="fia-draft" x-data="{ choosingFiles: false, hasFiles: false }"
+                    x-on:fia-attachment-toggle="choosingFiles = $event.detail"
+                    x-on:fia-attachment-selection="hasFiles = $event.detail">
                     <div class="fia-draft-heading">
                         <span class="fia-draft-mark" aria-hidden="true">
                             <x-filament::icon icon="heroicon-o-document-text" class="fia-icon" />
@@ -374,30 +376,15 @@
                         </dl>
                     @endif
                     @if (!empty($draft['upload_fields']))
-                        <details x-on:toggle="choosingFiles = $el.open" wire:key="uploads-{{ $draft['id'] }}">
-                            <summary>{{ __('filament-ai-assistant::assistant.attach_files') }}</summary>
-                            <form method="post" enctype="multipart/form-data" action="{{ \Filament\Facades\Filament::getCurrentPanel()->route('assistant-attachments', array_filter(['draft' => $draft['id'], 'tenant' => \Filament\Facades\Filament::getTenant()])) }}">
-                                @csrf
-                                @foreach ($draft['upload_fields'] as $path => $destination)
-                                    <label class="block" x-data="{ details: '' }">{{ $destination['label'] }} ({{ $destination['visibility'] }})
-                                        <input type="file" name="attachments[{{ $path }}][]"
-                                            @if ($destination['multiple']) multiple @endif accept="{{ $destination['accept'] }}"
-                                            x-on:change="details = Array.from($el.files, f => f.name + ' (' + Math.ceil(f.size / 1024) + ' KiB)').join(', ')">
-                                        <span x-text="details"></span>
-                                    </label>
-                                @endforeach
-                                <button type="submit" class="fia-review">{{ __('filament-ai-assistant::assistant.review_files') }}</button>
-                                @error('attachments') <p role="alert">{{ $message }}</p> @enderror
-                            </form>
-                        </details>
+                        @livewire('filament-ai-assistant.attachment-tray', ['draftId' => $draft['id'], 'reviewUrl' => $draft['url']], key('attachment-tray-'.$draft['id']))
                     @endif
                     @if (isset($draft['confirmed_input']))
                         <p>{{ __('filament-ai-assistant::assistant.confirm_'.$draft['operation'], ['resource' => $draft['label'], 'id' => $draft['record_id']]) }}</p>
                         <pre dir="auto">{{ json_encode($draft['confirmed_input'], JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR) }}</pre>
-                        <button type="button" class="fia-review" x-show="!choosingFiles" wire:loading.attr="disabled" x-on:click="$dispatch('fia-stop-dictation')" wire:click="confirmSave('{{ $draft['id'] }}')">
+                        <button type="button" class="fia-review" x-show="!choosingFiles && !hasFiles" wire:loading.attr="disabled" x-on:click="$dispatch('fia-stop-dictation')" wire:click="confirmSave('{{ $draft['id'] }}')">
                             {{ __('filament-ai-assistant::assistant.confirm_save') }}
                         </button>
-                    @else
+                    @elseif (empty($draft['upload_fields']))
                     <a class="fia-review" href="{{ $draft['url'] }}">
                         {{ __('filament-ai-assistant::assistant.'.($isAction ? 'actions.review' : 'review')) }}
                         <x-filament::icon icon="heroicon-o-arrow-up-right" class="fia-icon fia-directional" aria-hidden="true" />

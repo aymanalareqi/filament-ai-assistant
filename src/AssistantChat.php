@@ -431,6 +431,7 @@ final class AssistantChat extends Component
             $actionChoice !== null => __('filament-ai-assistant::assistant.choice.action_prompt'),
             isset($this->draft['confirmed_input']) => __('filament-ai-assistant::assistant.review_input'),
             $this->draft !== null => __('filament-ai-assistant::assistant.'.(($this->draft['kind'] ?? null) === 'action' ? 'actions.prepared' : 'prepared')),
+            $agent->formIssue() !== null => $agent->formIssue(),
             default => Str::limit($response->text, 4000),
         };
         $userText = $recordExplicitlyChosen

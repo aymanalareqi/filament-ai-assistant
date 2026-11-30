@@ -3,6 +3,7 @@
 namespace Alareqi\FilamentAiAssistant;
 
 use Filament\Facades\Filament;
+use Filament\Forms\Components\FileUpload;
 use Filament\Resources\Pages\CreateRecord;
 use Filament\Resources\Pages\EditRecord;
 use Illuminate\Database\Eloquent\Model;
@@ -11,6 +12,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
+use Livewire\Features\SupportFileUploads\TemporaryUploadedFile;
 
 final class DraftStore
 {
@@ -28,13 +30,23 @@ final class DraftStore
         $resource = $this->resources->resource($slug);
         ['page' => $page, 'form' => $form, 'record' => $record] = $this->resources->form($resource, $operation, $key);
         $fields = $this->resources->fields($form);
-        $patch = $preview = [];
+        $relations = app(RelationshipSelections::class);
+        $definitions = $relations->configured($form);
+        $patch = $preview = $requestedRelations = [];
+        $seen = [];
 
         foreach ($changes as $change) {
             $path = $change['field'];
 
-            if (! isset($fields[$path]) || array_key_exists($path, $patch)) {
+            if (isset($seen[$path]) || (! isset($fields[$path]) && ! isset($definitions[$path]))) {
                 throw ValidationException::withMessages(['assistant' => __('filament-ai-assistant::assistant.errors.unsupported_field', ['field' => $path])]);
+            }
+
+            $seen[$path] = true;
+            if (isset($definitions[$path])) {
+                $requestedRelations[$path] = $change['value'] ?? null;
+
+                continue;
             }
 
             $field = $fields[$path];
@@ -55,8 +67,9 @@ final class DraftStore
         foreach ($patch as $path => $value) {
             $fields[$path]->state($value);
         }
+        [$relationshipPatch, $relationshipPreview] = $relations->resolve($form, $requestedRelations);
         $destinations = app(DraftAttachments::class)->destinations($form);
-        if ($patch === [] && ($changes !== [] || $destinations === [])) {
+        if ($patch === [] && $relationshipPatch === [] && ($changes !== [] || $destinations === [])) {
             throw ValidationException::withMessages(['assistant' => __('filament-ai-assistant::assistant.errors.no_changes')]);
         }
 
@@ -71,6 +84,7 @@ final class DraftStore
             'version' => $this->fingerprint($record),
             'operation' => $operation,
             'patch' => $patch,
+            'relationship_patch' => $relationshipPatch,
             'expires' => now()->addMinutes(30)->timestamp,
         ];
         if ($destinations !== []) {
@@ -78,7 +92,7 @@ final class DraftStore
         }
         $integration = $plugin->confirmedSaveIntegration($resource);
         $input = null;
-        if ($patch !== [] && $integration !== null && app($resource::getModel())->getConnection() === DB::connection()) {
+        if ($patch !== [] && $relationshipPatch === [] && $integration !== null && app($resource::getModel())->getConnection() === DB::connection()) {
             try {
                 $input = $this->confirmationInput($page, $patch, app($integration));
             } catch (ValidationException) {
@@ -97,7 +111,7 @@ final class DraftStore
                 'assistantDraft' => $id,
             ]),
             'label' => $resource::getModelLabel(),
-            'fields' => $preview,
+            'fields' => [...$preview, ...$relationshipPreview],
             ...($destinations ? ['upload_fields' => $destinations] : []),
             ...($input === null ? [] : ['confirmed_input' => $input, 'operation' => $operation, 'record_id' => $drafts[$id]['record']]),
         ];
@@ -110,14 +124,7 @@ final class DraftStore
         abort_unless($draft['expires'] > now()->timestamp, 410);
         abort_if(isset($draft['attachments']), 409);
         $resource = $draft['resource'];
-        ['page' => $page, 'form' => $form, 'record' => $record] = $this->resources->form($resource, $draft['operation'], $draft['record']);
-        $this->authorize($page, $draft);
-        $this->verifyVersion($page, $draft);
-        $fields = $this->resources->fields($form);
-        foreach ($draft['patch'] as $path => $value) {
-            abort_unless(isset($fields[$path]), 409);
-            $fields[$path]->state($value);
-        }
+        ['form' => $form, 'record' => $record] = $this->attachmentForm($draft);
         $attachments = app(DraftAttachments::class);
         $draft['attachments'] = $attachments->stage($form, $uploads, $draft['expires']);
         try {
@@ -146,6 +153,92 @@ final class DraftStore
         return $resource::getUrl($draft['operation'], [
             ...($record ? ['record' => $record] : []), 'assistantDraft' => $newId,
         ]);
+    }
+
+    private function attachmentForm(array $draft): array
+    {
+        $resource = $draft['resource'];
+        ['page' => $page, 'form' => $form, 'record' => $record] = $this->resources->form($resource, $draft['operation'], $draft['record']);
+        $this->authorize($page, $draft);
+        $this->verifyVersion($page, $draft);
+        $fields = $this->resources->fields($form);
+        foreach ($draft['patch'] as $path => $value) {
+            abort_unless(isset($fields[$path]), 409);
+            $fields[$path]->state($value);
+        }
+        app(RelationshipSelections::class)->apply($form, $draft['relationship_patch'] ?? []);
+
+        return ['form' => $form, 'record' => $record];
+    }
+
+    public function trayDestinations(string $id): array
+    {
+        // A previous Livewire snapshot can outlive its draft after handoff or expiry.
+        if (! $this->isPending($id)) {
+            return [];
+        }
+
+        $draft = $this->ownedAttachmentDraft($id);
+        abort_unless($draft['expires'] > now()->timestamp && ! isset($draft['attachments']), 410);
+
+        return app(DraftAttachments::class)->destinations($this->attachmentForm($draft)['form']);
+    }
+
+    public function reviewFileMetadata(CreateRecord|EditRecord $page, string $id, string $key, array $metadata): array
+    {
+        $draft = $this->ownedAttachmentDraft($id);
+        abort_unless($draft['expires'] > now()->timestamp && session()->get('filament-ai-assistant.reviews.'.$page->getId().'.id') === $id, 410);
+        $this->authorize($page, $draft);
+        $this->verifyVersion($page, $draft);
+        $field = $page->getSchemaComponent($key);
+        if (! $field instanceof FileUpload) {
+            return $metadata;
+        }
+        $path = Str::after($field->getStatePath(), 'data.');
+        $names = $draft['attachments'][$path] ?? [];
+        if ($names === []) {
+            return $metadata;
+        }
+        $bindings = app(DraftAttachments::class)->destinationBindings($page->getSchema('form'), [$path => $names]);
+        abort_unless($bindings[$path] === $draft['attachment_destinations'][$path], 403);
+        foreach ($field->getRawState() ?? [] as $fileKey => $file) {
+            if (! $file instanceof TemporaryUploadedFile
+                || ! in_array($file->getFilename(), $names, true)) {
+                continue;
+            }
+            abort_unless($file->exists(), 410);
+            $type = $file->getMimeType();
+            $metadata[$fileKey] = [
+                'name' => $file->getClientOriginalName(),
+                'size' => $file->getSize(),
+                'type' => DraftAttachments::isPreviewImage($type) ? $type : 'application/octet-stream',
+                'url' => Filament::getCurrentPanel()->route('assistant-attachment-preview', array_filter([
+                    'draft' => $id, 'field' => $path, 'token' => hash('sha256', $file->getFilename()), 'tenant' => Filament::getTenant(),
+                ])),
+            ];
+        }
+
+        return $metadata;
+    }
+
+    public function previewFile(string $id, string $field, string $token): TemporaryUploadedFile
+    {
+        $draft = $this->ownedAttachmentDraft($id);
+        abort_unless($draft['expires'] > now()->timestamp, 410);
+        $names = $draft['attachments'][$field] ?? [];
+        abort_unless($names !== [], 404);
+        $form = $this->attachmentForm($draft)['form'];
+        $bindings = app(DraftAttachments::class)->destinationBindings($form, [$field => $names]);
+        abort_unless($bindings[$field] === $draft['attachment_destinations'][$field], 403);
+        foreach ($names as $name) {
+            if (hash_equals(hash('sha256', $name), $token)) {
+                $file = TemporaryUploadedFile::createFromLivewire($name);
+                abort_unless($file->exists(), 410);
+
+                return $file;
+            }
+        }
+        abort(404);
     }
 
     public function cancelAttachments(string $id): void
@@ -250,6 +343,8 @@ final class DraftStore
             $fields[$path]->state($value);
         }
 
+        app(RelationshipSelections::class)->apply($page->getSchema('form'), $draft['relationship_patch'] ?? []);
+
         if (isset($draft['attachments'])) {
             $attachments = app(DraftAttachments::class);
             abort_unless($attachments->destinationBindings($page->getSchema('form'), $draft['attachments']) === ($draft['attachment_destinations'] ?? null), 403);
@@ -258,7 +353,7 @@ final class DraftStore
             request()->attributes->set('filament-ai-assistant.attachment-review', $id);
         }
         $reviews = array_filter(session()->get('filament-ai-assistant.reviews', []), fn (array $review): bool => $review['expires'] > now()->timestamp);
-        $reviews[$page->getId()] = ['id' => $id, ...$draft, 'patch' => array_keys($draft['patch'])];
+        $reviews[$page->getId()] = ['id' => $id, ...$draft, 'patch' => array_keys($draft['patch'] + ($draft['relationship_patch'] ?? []))];
         session()->put('filament-ai-assistant.reviews', array_slice($reviews, -16, preserve_keys: true));
     }
 
@@ -285,6 +380,17 @@ final class DraftStore
         if ($review !== null) {
             $this->authorize($page, $review);
             abort_unless($review['expires'] > now()->timestamp && session()->has('filament-ai-assistant.drafts.'.$review['id']), 410, __('filament-ai-assistant::assistant.errors.expired'));
+            if (! empty($review['relationship_patch'])) {
+                $form = $page->getSchema('form');
+                $relations = app(RelationshipSelections::class);
+                $submitted = [];
+                foreach (array_keys($review['relationship_patch']) as $path) {
+                    $field = $relations->field($form, $path);
+                    abort_unless($field !== null, 409);
+                    $submitted[$path] = $field->getState();
+                }
+                $relations->apply($form, $submitted);
+            }
             $review['before'] = $this->draftFieldValues($this->verifyVersion($page, $review), $review['patch']);
         }
 

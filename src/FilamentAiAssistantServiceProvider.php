@@ -38,12 +38,14 @@ final class FilamentAiAssistantServiceProvider extends ServiceProvider
         $this->loadViewsFrom(__DIR__.'/../resources/views', 'filament-ai-assistant');
         $this->loadTranslationsFrom(__DIR__.'/../lang', 'filament-ai-assistant');
         $this->loadMigrationsFrom(__DIR__.'/../database/migrations');
+        Livewire::component('filament-ai-assistant.attachment-tray', AttachmentTray::class);
         Livewire::component('filament-ai-assistant.chat', AssistantChat::class);
         $this->publishes([
             __DIR__.'/../config/filament-ai-assistant.php' => config_path('filament-ai-assistant.php'),
         ], 'filament-ai-assistant-config');
 
         FilamentAsset::register([
+            Js::make('attachment-tray', __DIR__.'/../resources/js/attachment-tray.js'),
             Js::make('dictation', __DIR__.'/../resources/js/dictation.js'),
             Css::make('chat', __DIR__.'/../resources/css/chat.css'),
         ], 'alareqi/filament-ai-assistant');
@@ -107,6 +109,15 @@ final class FilamentAiAssistantServiceProvider extends ServiceProvider
         });
 
         Livewire::listen('call', static function (Component $component, string $method, array $parameters): ?callable {
+            if (($component instanceof CreateRecord || $component instanceof EditRecord)
+                && $method === 'callSchemaComponentMethod' && ($parameters[1] ?? null) === 'getUploadedFiles'
+                && is_string($parameters[0] ?? null) && ($id = \Livewire\store($component)->get('assistantAttachmentDraft'))) {
+                // Keep Filament's result (including native path authorization) for every stored file.
+                return static fn ($result) => is_array($result)
+                    ? app(DraftStore::class)->reviewFileMetadata($component, $id, $parameters[0], $result)
+                    : $result;
+            }
+
             if ($component instanceof Page) {
                 $proposals = app(ActionProposalStore::class);
 
